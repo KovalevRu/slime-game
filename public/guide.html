@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101923">
+  <meta name="description" content="Что такое Space Colony и как пройти демонстрационный прототип.">
+  <title>Как играть — Space Colony</title>
+  <style>
+    :root{font-family:Inter,"Segoe UI",sans-serif;color:#e8f0ed;background:#101923;--panel:#17232d;--line:#293943;--mint:#a4e3c9;--muted:#9aabad}
+    *{box-sizing:border-box}body{margin:0;min-width:320px;background:radial-gradient(ellipse at 80% 0,#1a3030 0,transparent 35%),#101923}
+    main{width:min(900px,100%);margin:auto;padding:40px 24px 70px}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:44px;color:#90a29f;font:11px Consolas,monospace;letter-spacing:.08em}
+    a{color:var(--mint)}.top a{text-decoration:none}.eyebrow{margin:0 0 12px;color:#89a59a;font:10px Consolas,monospace;letter-spacing:.15em}
+    h1{margin:0;color:#f0f5f2;font-size:clamp(34px,6vw,58px);font-weight:600;letter-spacing:-.05em;line-height:1.04}
+    h1 span{color:var(--mint)}.lead{max-width:720px;margin:18px 0 32px;color:#a8b6b4;font-size:15px;line-height:1.8}
+    .callout{margin:0 0 30px;padding:15px 17px;border:1px solid #3b5f50;border-radius:8px;color:#c5ddce;background:#1a2e2b;font-size:13px;line-height:1.7}
+    section{margin-top:24px;padding:22px;border:1px solid var(--line);border-radius:10px;background:#17232de8}
+    h2{margin:0 0 12px;color:#e9f1ed;font-size:19px}.station{display:grid;grid-template-columns:34px 1fr;gap:12px;margin:15px 0;padding-top:15px;border-top:1px solid #2a3942}
+    .number{display:grid;width:29px;height:29px;place-items:center;border:1px solid #3d6654;border-radius:6px;color:var(--mint);font:10px Consolas,monospace}
+    .station h3{margin:1px 0 7px;color:#dce9e2;font-size:14px}.station p,li{color:#a7b5b4;font-size:13px;line-height:1.75}
+    .station p{margin:0}.station code,code{color:#c6e7d5;font:12px Consolas,monospace}.facts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:17px 0}
+    .fact{padding:11px;border:1px solid #2b3c43;border-radius:6px;background:#141f28}.fact span,.fact strong{display:block}.fact span{color:#83979a;font-size:10px}.fact strong{margin-top:6px;color:#dce8e2;font:12px Consolas,monospace}
+    .route{padding-left:20px}.small{color:#819496;font-size:11px;line-height:1.7}.button{display:inline-flex;margin:5px 0 0;padding:11px 15px;border-radius:6px;color:#12231e;background:var(--mint);font-size:12px;font-weight:700;text-decoration:none}
+    footer{margin-top:27px;color:#75888b;font-size:11px;line-height:1.7}
+    @media(max-width:620px){main{padding:28px 17px 50px}.top{margin-bottom:34px}.facts{grid-template-columns:1fr 1fr}section{padding:17px}.lead{font-size:13px}}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="top"><span>SPACE COLONY · ПРОТОТИП</span><a href="./">Вернуться в игру ↗</a></div>
+    <p class="eyebrow">ПАМЯТКА ТЕСТИРУЮЩЕМУ</p>
+    <h1>Колония держится<br><span>на решениях.</span></h1>
+    <p class="lead">Space Colony — браузерная стратегия-демонстрация, в которой методы оптимизации помогают настроить реактор, распределить энергию, спланировать производство и выбрать развитие базы. Прототип рассчитан на одну миссию из двух последовательных циклов.</p>
+    <p class="callout"><strong>Цель миссии:</strong> пережить оба цикла и набрать не менее 7 очков развития. Решения всех четырёх станций передаются в общее состояние колонии. Ресурсы меняются только после предпросмотра и подтверждения цикла.</p>
+
+    <section>
+      <h2>С чего начинается миссия</h2>
+      <p class="small">В колонии 2 жителя; еда нужна для их содержания. Вода, руда, комплекты и топливо ограничивают производство и строительство. Устойчивость должна оставаться не ниже порога поражения.</p>
+      <div class="facts">
+        <div class="fact"><span>Еда</span><strong>6</strong></div><div class="fact"><span>Вода</span><strong>18</strong></div>
+        <div class="fact"><span>Руда</span><strong>18</strong></div><div class="fact"><span>Топливо</span><strong>1,5</strong></div>
+      </div>
+      <p class="small">Начальный запас комплектов — 1, устойчивость — 6/10. Постройки тратят комплекты, дают очки и меняют условия следующих циклов.</p>
+    </section>
+
+    <section>
+      <h2>Один игровой цикл</h2>
+      <div class="station"><span class="number">01</span><div><h3>Режим реактора · метод Пиявинского—Шуберта</h3><p>Задайте допустимый интервал, оценку Липшица и точность. Для стартового состояния ориентиры — <code>[0; 1]</code>, <code>L=1,6</code>, <code>ε=0,01</code>. На каждой предложенной точке вычислите <code>C(x)=(x−0,7)²+0,4x+0,03·sin(6πx)</code> и введите значение. Продолжайте, пока разрыв оценок не станет меньше заданной точности. Выбранный режим определяет расход топлива <code>x</code> и энергию <code>E=2+8x</code>.<br><br><strong>О времени:</strong> при стартовых настройках поиск может потребовать около 19 корректных оценок функции за цикл. Границы интервала уже учтены игрой. Если выберете другую допустимую точку, число шагов может измениться.</p></div></div>
+      <div class="station"><span class="number">02</span><div><h3>Энергетическая сеть · множители Лагранжа</h3><p>Запишите ограничение суммы энергии, производные, найдите <code>λ</code> и распределите энергию между фермой, заводом и жилым модулем. Сумма долей должна равняться энергии реактора. Допустимое, но не оптимальное распределение тоже принимается и может ухудшить состояние колонии.</p></div></div>
+      <div class="station"><span class="number">03</span><div><h3>Производство · симплекс-метод</h3><p>По таблице выберите разрешающие столбец и строку, выполните отношение (ratio test), введите pivot-элемент и повторяйте шаги до оптимальности. Затем подтвердите оптимальный выпуск или введите другой допустимый план еды <code>f</code> и комплектов <code>k</code>. Неполное производство может оставить колонию без еды или строительных комплектов.</p></div></div>
+      <div class="station"><span class="number">04</span><div><h3>Развитие · динамическое программирование</h3><p>Заполните строки таблицы Беллмана значением состояния и действием, которое даёт максимум. Таблица просматривает доступные постройки и ожидание на оставшемся горизонте. После её заполнения можно принять рекомендацию DP или выбрать другой проект.</p></div></div>
+    </section>
+
+    <section>
+      <h2>Подтвердите результат</h2>
+      <ol class="route">
+        <li>Откройте блок «Сборка цикла» и убедитесь, что все четыре станции завершены.</li>
+        <li>Нажмите «Рассчитать последствия цикла». Проверьте ограничения производства, устойчивость и баланс еды, воды, руды, комплектов и топлива.</li>
+        <li>Если план допустим, подтвердите цикл. Если нет — вернитесь к станциям и исправьте решения. Просмотр сам по себе запасы не меняет.</li>
+        <li>После первого подтверждения продолжите второй цикл. Новые постройки и остатки ресурсов станут входными данными станций.</li>
+      </ol>
+      <p class="callout"><strong>Контрольная стратегия:</strong> DP обычно предлагает построить водоочиститель в первом цикле и теплицу во втором. При оптимальных производственных решениях это даёт 7 очков развития и победу. Другие допустимые решения могут привести к иному результату.</p>
+    </section>
+
+    <section>
+      <h2>Управление и особенности прототипа</h2>
+      <ul>
+        <li>Переключайте станции вкладками; введённые шаги сохраняются, пока вкладка открыта.</li>
+        <li>«Подсказка» даёт краткое направление, а не готовый ответ. «Перезапустить станцию» очищает её попытки; перезапуск реактора сбрасывает также зависимые энергетическую и производственную задачи.</li>
+        <li>Состояние миссии хранится в памяти браузера. Перезагрузка страницы начинает миссию заново.</li>
+        <li>Это тестовый прототип: оформление и баланс упрощены. Особенно просим отметить, где повторные вычисления кажутся утомительными, какие последствия решений неясны и в какой момент хотелось бы больше игрового выбора.</li>
+      </ul>
+      <a class="button" href="./">Открыть Space Colony</a>
+    </section>
+    <footer>Лучше проходить на настольном компьютере: таблица симплекс-метода и строки DP содержат много чисел. Для тестирования сообщите разработчику, какая станция была непонятна, где вы ошиблись и было ли видно влияние решения на следующий цикл.</footer>
+  </main>
+</body>
+</html>
+
