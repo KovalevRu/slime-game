@@ -2,20 +2,26 @@ import { solveBrokenLinesToEnd } from "./brokenLines.ts";
 import { solveLagrangeToEnd } from "./lagrange.ts";
 import { solveProductionPlanToEnd } from "./simplex.ts";
 import { MISSION_CONFIG } from "../domain/mission.ts";
-import { getMissionStatus, getReactorInterval, getStateKey } from "../domain/model.ts";
-import { previewTransition } from "../domain/transition.ts";
+import {
+  getDieselInterval,
+  getEnergyCaps,
+  getMissionStatus,
+  getSolarEnergy,
+  getStateKey,
+} from "../domain/model.ts";
+import { previewShift } from "../transitions/shift.ts";
 import type {
-  BuildingId,
-  ColonyState,
-  CycleActions,
+  GridState,
   MissionConfig,
-  TurnResult,
+  RecoveryAction,
+  ShiftDecisions,
+  ShiftResult,
 } from "../domain/types.ts";
 
 export interface DpTransition<State> {
   nextState: State;
   reward: number;
-  transitionResult?: TurnResult;
+  transitionResult?: ShiftResult;
 }
 
 export interface DpProblem<State, Action> {
@@ -38,7 +44,7 @@ export interface DpActionEvaluation<State, Action> {
   nextStateKey: string;
   continuationValue: number | null;
   value: number | null;
-  transitionResult?: TurnResult;
+  transitionResult?: ShiftResult;
 }
 
 export interface DpNode<State, Action> {
@@ -74,10 +80,12 @@ export interface DpLearningRow<State> {
   expectedValue: number | null;
   expectedActionKey: string | null;
   candidateActionKeys: string[];
+  candidates: DpActionEvaluation<State, RecoveryAction>[];
 }
 
 export interface DpLearningSession<State> {
   rows: DpLearningRow<State>[];
+  terminalNodes: DpNode<State, RecoveryAction>[];
   rowIndex: number;
   attempts: number;
   history: Array<{
@@ -102,11 +110,11 @@ export interface DpLearningPrompt<State> {
   state: State;
   stateKey: string;
   candidateActionKeys: string[];
+  candidates: DpActionEvaluation<State, RecoveryAction>[];
   rowNumber: number;
   totalRows: number;
 }
 
-/** Solves V_t(S)=max_a[r(S,a)+V_(t+1)(T(S,a))] on the reachable state graph. */
 export function solveDynamicProgramToEnd<State, Action>(
   problem: DpProblem<State, Action>,
 ): DpResult<State, Action> {
@@ -200,20 +208,31 @@ export function solveDynamicProgramToEnd<State, Action>(
   };
 }
 
-export function createDpLearningSession<State, Action>(
-  result: DpResult<State, Action>,
-  tolerance: number = 1e-9,
-): DpLearningSession<State> {
-  const rows: DpLearningRow<State>[] = result.nodes.map((node) => ({
+export function createGridDpLearningSession(
+  result: DpResult<GridState, RecoveryAction>,
+  tolerance = 1e-4,
+): DpLearningSession<GridState> {
+  const decisionNodes = result.nodes.filter((node) => !node.terminal);
+  const terminalNodes = result.nodes.filter((node) => node.terminal);
+  const rows: DpLearningRow<GridState>[] = decisionNodes.map((node) => ({
     stage: node.stage,
     state: node.state,
     stateKey: node.stateKey,
     expectedValue: node.value,
     expectedActionKey: node.selectedActionKey,
     candidateActionKeys: node.candidates.map((candidate) => candidate.actionKey),
+    candidates: node.candidates,
   }));
 
-  return { rows, rowIndex: 0, attempts: 0, history: [], tolerance, complete: rows.length === 0 };
+  return {
+    rows,
+    terminalNodes,
+    rowIndex: 0,
+    attempts: 0,
+    history: [],
+    tolerance,
+    complete: rows.length === 0,
+  };
 }
 
 export function getCurrentDpPrompt<State>(
@@ -226,12 +245,12 @@ export function getCurrentDpPrompt<State>(
     state: row.state,
     stateKey: row.stateKey,
     candidateActionKeys: [...row.candidateActionKeys],
+    candidates: row.candidates,
     rowNumber: session.rowIndex + 1,
     totalRows: session.rows.length,
   };
 }
 
-/** Checks a Bellman table entry and advances only when value and selected action are correct. */
 export function stepDynamicProgramming<State>(
   session: DpLearningSession<State>,
   submittedValue: number | null,
@@ -243,7 +262,7 @@ export function stepDynamicProgramming<State>(
 
   const row = session.rows[session.rowIndex];
   if (!row) {
-    return { accepted: false, message: "Не найдена текущая ячейка таблицы.", session };
+    return { accepted: false, message: "Не найдена текущая строка таблицы.", session };
   }
 
   const valueCorrect =
@@ -252,7 +271,11 @@ export function stepDynamicProgramming<State>(
       : row.expectedValue !== null &&
         Number.isFinite(submittedValue) &&
         Math.abs(submittedValue - row.expectedValue) <= session.tolerance;
-  const actionCorrect = submittedActionKey === row.expectedActionKey;
+  const actionCorrect =
+    row.expectedValue === null
+      ? submittedActionKey === null || submittedActionKey === ""
+      : submittedActionKey === row.expectedActionKey;
+
   const record = (accepted: boolean): DpLearningSession<State> => ({
     ...session,
     attempts: session.attempts + 1,
@@ -271,14 +294,17 @@ export function stepDynamicProgramming<State>(
   if (!valueCorrect) {
     return {
       accepted: false,
-      message: "Проверьте значения переходов, награду за действие и базовое условие Беллмана.",
+      message:
+        row.expectedValue === null
+          ? "Для этого состояния ни одно действие не даёт победы на горизонте (оставьте V пустым для −∞)."
+          : "Проверьте сумму награды за действие r(S, a) и продолжения V_{t+1}(S') по допустимым переходам.",
       session: record(false),
     };
   }
   if (!actionCorrect) {
     return {
       accepted: false,
-      message: "Значение таблицы верно, но выбранное действие не даёт максимум для этого состояния.",
+      message: "Значение Vₜ(S) верно, но выбранное действие не даёт этот максимум.",
       session: record(false),
     };
   }
@@ -287,85 +313,113 @@ export function stepDynamicProgramming<State>(
   const complete = rowIndex >= session.rows.length;
   return {
     accepted: true,
-    message: complete ? "Таблица заполнена; оптимальный план можно восстановить." : "Ячейка Беллмана заполнена верно.",
+    message: complete
+      ? "Таблица Беллмана заполнена; оптимальный план восстановления готов."
+      : "Строка Беллмана заполнена верно.",
     session: { ...record(true), rowIndex, complete },
   };
 }
 
-function optimalCycleActions(
-  state: ColonyState,
-  config: MissionConfig,
-): Omit<CycleActions, "construction"> | null {
-  const interval = getReactorInterval(state, config);
+export function optimalShiftOperations(
+  state: GridState,
+  config: MissionConfig = MISSION_CONFIG,
+): Omit<ShiftDecisions, "recoveryAction"> | null {
+  const interval = getDieselInterval(state, config);
   if (!interval.feasible) return null;
 
-  const reactorSearch = solveBrokenLinesToEnd(interval.minimum, interval.maximum, config.reactor);
-  if (reactorSearch.status !== "converged" || !reactorSearch.best) return null;
+  const dieselSearch = solveBrokenLinesToEnd(interval.minimum, interval.maximum, config.diesel);
+  if (dieselSearch.status !== "converged" || !dieselSearch.best) return null;
 
-  const reactorUnit = reactorSearch.best.x;
-  const energyTotal = config.reactor.baseEnergy + config.reactor.energyPerReactorUnit * reactorUnit;
-  const energySolution = solveLagrangeToEnd(energyTotal, config.energy.utilityWeights, config.numericTolerance);
-  const production = solveProductionPlanToEnd(state, energySolution.allocation, config);
+  const dieselLoad = dieselSearch.best.x;
+  const dieselEnergy = config.diesel.baseEnergy + config.diesel.energyPerLoad * dieselLoad;
+  const solarEnergy = getSolarEnergy(state, config);
+  // Reference baseline keeps battery in reserve (ΔB = 0).
+  const batteryDelta = 0;
+  const energyBudget = dieselEnergy + solarEnergy - batteryDelta;
+
+  const switches = {
+    residential: true,
+    branch: !state.assets.branchDamaged,
+    pump: true,
+    workshop: true,
+  };
+  const caps = getEnergyCaps(switches, config);
+  const energySolution = solveLagrangeToEnd(
+    energyBudget,
+    config.lagrange.weights,
+    [caps.residential, caps.pump, caps.workshop],
+    config.numericTolerance,
+  );
+  const production = solveProductionPlanToEnd(state, energySolution.allocation.workshop, config);
   if (!production.plan || production.session.status !== "optimal") return null;
 
   return {
-    reactorUnit,
+    dieselLoad,
+    batteryDelta,
+    switches,
     energy: energySolution.allocation,
     production: production.plan,
   };
 }
 
-export function createColonyDpProblem(
-  initialState: ColonyState,
+export function createGridDpProblem(
+  initialState: GridState,
   config: MissionConfig = MISSION_CONFIG,
-): DpProblem<ColonyState, BuildingId | null> {
-  const operationsCache = new Map<string, Omit<CycleActions, "construction"> | null>();
+  currentShiftOperations?: Omit<ShiftDecisions, "recoveryAction">,
+): DpProblem<GridState, RecoveryAction> {
+  const operationsCache = new Map<string, Omit<ShiftDecisions, "recoveryAction"> | null>();
+  const initialKey = getStateKey(initialState);
 
-  const getOperations = (state: ColonyState): Omit<CycleActions, "construction"> | null => {
+  const getOperations = (state: GridState, stage: number): Omit<ShiftDecisions, "recoveryAction"> | null => {
+    if (stage === initialState.completedShifts && currentShiftOperations && getStateKey(state) === initialKey) {
+      return currentShiftOperations;
+    }
     const key = getStateKey(state);
-    if (!operationsCache.has(key)) operationsCache.set(key, optimalCycleActions(state, config));
+    if (!operationsCache.has(key)) {
+      operationsCache.set(key, optimalShiftOperations(state, config));
+    }
     return operationsCache.get(key) ?? null;
   };
 
   return {
     initialState,
-    initialStage: initialState.completedCycles,
-    horizon: config.totalCycles,
+    initialStage: initialState.completedShifts,
+    horizon: config.totalShifts,
     tolerance: config.numericTolerance,
     stateKey: getStateKey,
     actionKey: (action) => action ?? "wait",
     actions: (state) => {
       if (getMissionStatus(state, config).kind !== "ongoing") return [];
-      return [
-        ...config.availableBuildings.filter((building) => !state.buildings[building]),
-        null,
-      ];
+      const list: RecoveryAction[] = [];
+      if (state.assets.branchDamaged) list.push("repair");
+      if (!state.assets.inverterUpgraded) list.push("inverter");
+      if (!state.assets.batteryExpanded) list.push("battery");
+      list.push(null);
+      return list;
     },
-    transition: (state, construction) => {
-      const operations = getOperations(state);
+    transition: (state, recoveryAction, stage) => {
+      const operations = getOperations(state, stage);
       if (!operations) return null;
-      const result = previewTransition(state, { ...operations, construction }, config);
+      const result = previewShift(state, { ...operations, recoveryAction }, config);
       if (!result.canApply || !result.nextState) return null;
       return {
         nextState: result.nextState,
-        reward: result.developmentPointsGained,
+        reward: result.resilienceGained,
         transitionResult: result,
       };
     },
-    terminalValue: (state) => (getMissionStatus(state, config).kind === "won" ? 0 : null),
+    terminalValue: (state) => {
+      const status = getMissionStatus(state, config);
+      if (status.kind !== "won") return null;
+      return state.comfort * 2;
+    },
   };
 }
 
-export function solveColonyDpToEnd(
-  initialState: ColonyState,
+export function solveGridDpToEnd(
+  initialState: GridState,
   config: MissionConfig = MISSION_CONFIG,
-): DpResult<ColonyState, BuildingId | null> {
-  return solveDynamicProgramToEnd(createColonyDpProblem(initialState, config));
-}
-
-export function createColonyDpLearningSession(
-  result: DpResult<ColonyState, BuildingId | null>,
-  config: MissionConfig = MISSION_CONFIG,
-): DpLearningSession<ColonyState> {
-  return createDpLearningSession(result, config.numericTolerance);
+  currentShiftOperations?: Omit<ShiftDecisions, "recoveryAction">,
+): DpResult<GridState, RecoveryAction> {
+  return solveDynamicProgramToEnd(createGridDpProblem(initialState, config, currentShiftOperations));
 }

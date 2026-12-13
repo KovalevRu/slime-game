@@ -1,130 +1,174 @@
-export type BuildingId = "greenhouse" | "waterPurifier" | "drill" | "workshop";
+export type LineSwitchId = "residential" | "branch" | "pump" | "workshop";
 
-export type BuildingSet = Record<BuildingId, boolean>;
+export type LineSwitchSet = Record<LineSwitchId, boolean>;
 
-export interface ResourceInventory {
-  food: number;
-  water: number;
-  ore: number;
-  kits: number;
+export type UpgradeId = "repair" | "inverter" | "battery";
+
+export type RecoveryAction = UpgradeId | null;
+
+export interface AssetSet {
+  branchDamaged: boolean;
+  inverterUpgraded: boolean;
+  batteryExpanded: boolean;
+  switches: LineSwitchSet;
+}
+
+export interface GridState {
+  completedShifts: number;
   fuel: number;
+  water: number;
+  metal: number;
+  components: number;
+  cable: number;
+  parts: number;
+  batteryCharge: number;
+  batteryCapacity: number;
+  comfort: number;
+  resilienceScore: number;
+  assets: AssetSet;
 }
 
-export interface ColonyState {
-  /** Number of fully completed cycles. The initial state starts at zero. */
-  completedCycles: number;
-  resources: ResourceInventory;
-  residents: number;
-  stability: number;
-  buildings: BuildingSet;
-  developmentPoints: number;
+export interface ShiftEvent {
+  shiftNumber: number;
+  title: string;
+  weatherLabel: string;
+  description: string;
+  solarBase: number;
+  waterDemand: number;
 }
 
-export interface BuildingDefinition {
-  name: string;
-  kitCost: number;
-  developmentPoints: number;
-  foodCapacityBonus: number;
-  kitCapacityBonus: number;
-  waterRefillBonus: number;
-  oreRefillBonus: number;
-  minimumPowerLoad: number;
-}
-
-export interface ReactorModel {
+export interface DieselModel {
   baseEnergy: number;
-  energyPerReactorUnit: number;
-  maxReactorUnit: number;
+  energyPerLoad: number;
+  baseFuelCost: number;
+  fuelPerLoad: number;
+  maxLoad: number;
   costQuadraticCenter: number;
   costLinearCoefficient: number;
   costWaveAmplitude: number;
   costWaveFrequency: number;
   lipschitzBound: number;
+  minLipschitzBound: number;
   searchTolerance: number;
   maxSearchIterations: number;
 }
 
-export interface EnergyModel {
-  utilityWeights: readonly [number, number, number];
-  habitatMinimumEnergy: number;
+export interface BatteryModel {
+  baseRateLimit: number;
+  expandedRateLimit: number;
+  expandedCapacityBonus: number;
+}
+
+export interface LagrangeModel {
+  weights: readonly [number, number, number];
+  caps: readonly [number, number, number];
+  comfortMinResidentialEnergy: number;
+}
+
+export interface WaterModel {
+  pumpYieldPerEnergy: number;
+  villageConsumption: number;
+  minimumVictory: number;
+}
+
+export interface ComfortModel {
+  maximum: number;
+  minimumOngoing: number;
+  minimumVictory: number;
+  gainWhenPowered: number;
+  lossWhenDisrupted: number;
 }
 
 export interface ProductionModel {
-  foodObjectiveWeight: number;
-  kitsObjectiveWeight: number;
-  waterPerFood: number;
-  waterPerKit: number;
-  orePerFood: number;
-  orePerKit: number;
-  baseFoodCapacity: number;
-  baseKitCapacity: number;
+  cableObjectiveWeight: number;
+  partsObjectiveWeight: number;
+  cableMax: number;
+  metalPerCable: number;
+  metalPerPart: number;
+  componentsPerCable: number;
+  componentsPerPart: number;
 }
 
-export interface StabilityModel {
-  minimum: number;
-  maximum: number;
-  increaseWhenStable: number;
-  decreaseWhenUnstable: number;
+export interface UpgradeDefinition {
+  id: UpgradeId;
+  name: string;
+  description: string;
+  cableCost: number;
+  partsCost: number;
+  reward: number;
+  solarBonus: number;
+  batteryCapacityBonus: number;
 }
 
 export interface MissionConfig {
   id: string;
   name: string;
-  totalCycles: number;
-  initialState: ColonyState;
-  availableBuildings: readonly BuildingId[];
-  buildings: Record<BuildingId, BuildingDefinition>;
-  reactor: ReactorModel;
-  energy: EnergyModel;
+  totalShifts: number;
+  initialState: GridState;
+  events: readonly ShiftEvent[];
+  diesel: DieselModel;
+  battery: BatteryModel;
+  lagrange: LagrangeModel;
+  water: WaterModel;
+  comfort: ComfortModel;
   production: ProductionModel;
-  foodPerResidentPerCycle: number;
-  baseWaterRefillPerCycle: number;
-  baseOreRefillPerCycle: number;
-  stability: StabilityModel;
-  minimumVictoryDevelopment: number;
+  availableUpgrades: readonly UpgradeId[];
+  upgrades: Record<UpgradeId, UpgradeDefinition>;
   numericTolerance: number;
 }
 
-export interface ReactorInterval {
+export interface DieselInterval {
   minimum: number;
   maximum: number;
   feasible: boolean;
 }
 
 export interface EnergyAllocation {
-  farm: number;
-  factory: number;
-  habitat: number;
+  residential: number;
+  pump: number;
+  workshop: number;
 }
 
 export interface ProductionPlan {
-  food: number;
-  kits: number;
+  cable: number;
+  parts: number;
 }
 
-export interface CycleActions {
-  reactorUnit: number;
+export interface ShiftDecisions {
+  dieselLoad: number;
+  batteryDelta: number;
+  switches: LineSwitchSet;
   energy: EnergyAllocation;
   production: ProductionPlan;
-  construction: BuildingId | null;
+  recoveryAction: RecoveryAction;
 }
 
 export type MissionStatusKind = "ongoing" | "won" | "lost";
 
 export type MissionEndReason =
-  | "food-depleted"
+  | "water-depleted"
+  | "water-below-target"
+  | "comfort-too-low"
+  | "comfort-below-target"
   | "fuel-depleted"
-  | "stability-too-low"
-  | "reactor-infeasible"
-  | "development-target-missed"
-  | "development-target-reached";
+  | "diesel-infeasible"
+  | "branch-still-damaged"
+  | "branch-disconnected"
+  | "mission-succeeded";
 
 export interface MissionStatus {
   kind: MissionStatusKind;
   reason: MissionEndReason | null;
 }
 
-export type ResourceId = keyof ResourceInventory;
+export type LedgerResourceId =
+  | "fuel"
+  | "water"
+  | "metal"
+  | "components"
+  | "cable"
+  | "parts"
+  | "batteryCharge";
 
 export interface ResourceLedgerEntry {
   before: number;
@@ -134,28 +178,37 @@ export interface ResourceLedgerEntry {
 }
 
 export interface ProductionConstraintResult {
-  id: "water" | "ore" | "foodCapacity" | "kitCapacity";
+  id: "cableCap" | "workshopEnergy" | "metal" | "components";
   expression: string;
   used: number;
   available: number;
   satisfied: boolean;
 }
 
-export interface TurnResult {
-  cycleNumber: number;
+export interface ShiftResult {
+  shiftNumber: number;
   sourceStateKey: string;
   canApply: boolean;
   errors: string[];
+  warnings: string[];
   status: MissionStatus;
-  reactorInterval: ReactorInterval;
-  energyProduced: number;
+  dieselInterval: DieselInterval;
+  dieselEnergy: number;
+  solarEnergy: number;
+  batteryDelta: number;
+  batteryRateLimit: number;
+  energyBudget: number;
   energyAllocated: number;
+  energyCaps: EnergyAllocation;
   productionConstraints: ProductionConstraintResult[];
-  resourceLedger: Record<ResourceId, ResourceLedgerEntry> | null;
-  stabilityBefore: number;
-  stabilityChange: number;
-  stabilityAfter: number;
-  construction: BuildingId | null;
-  developmentPointsGained: number;
-  nextState: ColonyState | null;
+  waterAdded: number;
+  waterConsumed: number;
+  comfortBefore: number;
+  comfortChange: number;
+  comfortAfter: number;
+  resourceLedger: Record<LedgerResourceId, ResourceLedgerEntry> | null;
+  recoveryAction: RecoveryAction;
+  resilienceGained: number;
+  causalNotes: string[];
+  nextState: GridState | null;
 }

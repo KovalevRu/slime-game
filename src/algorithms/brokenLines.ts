@@ -1,9 +1,16 @@
 import { MISSION_CONFIG } from "../domain/mission.ts";
-import type { ReactorModel } from "../domain/types.ts";
+import type { DieselModel } from "../domain/types.ts";
 
 export interface FunctionSample {
   x: number;
   value: number;
+}
+
+export interface IntervalCandidate {
+  lowerBound: number;
+  point: number;
+  left: number;
+  right: number;
 }
 
 export type BrokenLinesStatus = "running" | "converged" | "iteration-limit" | "invalid";
@@ -14,6 +21,7 @@ export interface BrokenLinesSession {
   tolerance: number;
   maxIterations: number;
   samples: FunctionSample[];
+  candidates: IntervalCandidate[];
   iteration: number;
   best: FunctionSample | null;
   lowerEstimate: number;
@@ -29,7 +37,7 @@ export interface BrokenLinesStepResult {
   session: BrokenLinesSession;
 }
 
-function objective(x: number, model: ReactorModel): number {
+function objective(x: number, model: DieselModel): number {
   return (
     (x - model.costQuadraticCenter) ** 2 +
     model.costLinearCoefficient * x +
@@ -40,7 +48,7 @@ function objective(x: number, model: ReactorModel): number {
 export function getSafeLipschitzBound(
   lower: number,
   upper: number,
-  model: ReactorModel = MISSION_CONFIG.reactor,
+  model: DieselModel = MISSION_CONFIG.diesel,
 ): number {
   const derivativeWithoutWaveAtLower = 2 * (lower - model.costQuadraticCenter) + model.costLinearCoefficient;
   const derivativeWithoutWaveAtUpper = 2 * (upper - model.costQuadraticCenter) + model.costLinearCoefficient;
@@ -50,14 +58,21 @@ export function getSafeLipschitzBound(
   );
 }
 
-interface IntervalCandidate {
-  lowerBound: number;
-  point: number;
-  left: number;
-  right: number;
+export function getLowerEnvelopeAt(
+  samples: readonly FunctionSample[],
+  lipschitzBound: number,
+  x: number,
+): number {
+  if (samples.length === 0) return Number.NEGATIVE_INFINITY;
+  let best = Number.NEGATIVE_INFINITY;
+  for (const sample of samples) {
+    const val = sample.value - lipschitzBound * Math.abs(x - sample.x);
+    if (val > best) best = val;
+  }
+  return best;
 }
 
-function intervalCandidates(samples: readonly FunctionSample[], lipschitzBound: number): IntervalCandidate[] {
+function computeIntervalCandidates(samples: readonly FunctionSample[], lipschitzBound: number): IntervalCandidate[] {
   const sorted = [...samples].sort((a, b) => a.x - b.x);
   const candidates: IntervalCandidate[] = [];
 
@@ -67,8 +82,7 @@ function intervalCandidates(samples: readonly FunctionSample[], lipschitzBound: 
     if (!leftSample || !rightSample) continue;
 
     const width = rightSample.x - leftSample.x;
-    const lowerBound =
-      (leftSample.value + rightSample.value - lipschitzBound * width) / 2;
+    const lowerBound = (leftSample.value + rightSample.value - lipschitzBound * width) / 2;
     const intersection =
       (leftSample.x + rightSample.x) / 2 -
       (rightSample.value - leftSample.value) / (2 * lipschitzBound);
@@ -84,7 +98,7 @@ function refresh(session: BrokenLinesSession): BrokenLinesSession {
     (current, sample) => (current === null || sample.value < current.value ? sample : current),
     null,
   );
-  const candidates = intervalCandidates(session.samples, session.lipschitzBound);
+  const candidates = computeIntervalCandidates(session.samples, session.lipschitzBound);
   const globalLower = candidates.reduce(
     (minimum, candidate) => Math.min(minimum, candidate.lowerBound),
     Number.POSITIVE_INFINITY,
@@ -101,14 +115,15 @@ function refresh(session: BrokenLinesSession): BrokenLinesSession {
   let message = session.message;
   if (status === "running" && optimalityGap <= session.tolerance) {
     status = "converged";
-    message = "Разрыв между лучшим значением и нижней оценкой не превышает точность.";
+    message = "Разрыв между лучшим значением и нижней оценкой не превышает точность ε.";
   } else if (status === "running" && session.iteration >= session.maxIterations) {
     status = "iteration-limit";
-    message = "Достигнут предел вычислений до выполнения критерия точности.";
+    message = "Достигнут предел шагов до выполнения критерия точности.";
   }
 
   return {
     ...session,
+    candidates,
     best,
     lowerEstimate,
     optimalityGap,
@@ -118,22 +133,23 @@ function refresh(session: BrokenLinesSession): BrokenLinesSession {
   };
 }
 
-export function reactorCost(x: number, model: ReactorModel = MISSION_CONFIG.reactor): number {
+export function dieselCost(x: number, model: DieselModel = MISSION_CONFIG.diesel): number {
   return objective(x, model);
 }
 
 export function createBrokenLinesSession(
   lower: number,
   upper: number,
-  model: ReactorModel = MISSION_CONFIG.reactor,
+  model: DieselModel = MISSION_CONFIG.diesel,
 ): BrokenLinesSession {
+  const minAcceptedL = Math.min(model.minLipschitzBound, getSafeLipschitzBound(lower, upper, model));
   const invalid =
     !Number.isFinite(lower) ||
     !Number.isFinite(upper) ||
     lower > upper ||
     !Number.isFinite(model.lipschitzBound) ||
     model.lipschitzBound <= 0 ||
-    model.lipschitzBound + 1e-12 < getSafeLipschitzBound(lower, upper, model) ||
+    model.lipschitzBound + 1e-9 < minAcceptedL ||
     model.searchTolerance <= 0 ||
     model.maxSearchIterations < 1;
 
@@ -144,17 +160,18 @@ export function createBrokenLinesSession(
       tolerance: model.searchTolerance,
       maxIterations: model.maxSearchIterations,
       samples: [],
+      candidates: [],
       iteration: 0,
       best: null,
       lowerEstimate: Number.NEGATIVE_INFINITY,
       optimalityGap: Number.POSITIVE_INFINITY,
       nextPoint: null,
       status: "invalid",
-      message: "Для поиска нужны конечные границы, допустимый интервал и L не меньше безопасной оценки Липшица.",
+      message: `Для поиска нужны конечные границы, допустимый интервал и L ≥ ${minAcceptedL.toFixed(2)}.`,
     };
   }
 
-  if (lower === upper) {
+  if (Math.abs(upper - lower) <= 1e-12) {
     const sample = { x: lower, value: objective(lower, model) };
     return {
       interval: { lower, upper },
@@ -162,6 +179,7 @@ export function createBrokenLinesSession(
       tolerance: model.searchTolerance,
       maxIterations: model.maxSearchIterations,
       samples: [sample],
+      candidates: [],
       iteration: 0,
       best: sample,
       lowerEstimate: sample.value,
@@ -181,6 +199,7 @@ export function createBrokenLinesSession(
       { x: lower, value: objective(lower, model) },
       { x: upper, value: objective(upper, model) },
     ],
+    candidates: [],
     iteration: 0,
     best: null,
     lowerEstimate: Number.NEGATIVE_INFINITY,
@@ -193,11 +212,10 @@ export function createBrokenLinesSession(
   return refresh(session);
 }
 
-/** Adds one student-selected function sample to the current global-search session. */
 export function stepBrokenLines(
   session: BrokenLinesSession,
   selectedPoint: number,
-  model: ReactorModel = MISSION_CONFIG.reactor,
+  model: DieselModel = MISSION_CONFIG.diesel,
 ): BrokenLinesStepResult {
   if (session.status !== "running") {
     return { accepted: false, message: "Поиск уже остановлен.", session };
@@ -205,13 +223,14 @@ export function stepBrokenLines(
   if (!Number.isFinite(selectedPoint)) {
     return { accepted: false, message: "Точка должна быть конечным числом.", session };
   }
-  if (
-    selectedPoint <= session.interval.lower ||
-    selectedPoint >= session.interval.upper
-  ) {
-    return { accepted: false, message: "Новая точка должна находиться внутри допустимого интервала.", session };
+  if (selectedPoint <= session.interval.lower || selectedPoint >= session.interval.upper) {
+    return {
+      accepted: false,
+      message: `Новая точка x=${selectedPoint} должна находиться строго внутри допустимого интервала (${session.interval.lower.toFixed(3)}; ${session.interval.upper.toFixed(3)}).`,
+      session,
+    };
   }
-  if (session.samples.some((sample) => Math.abs(sample.x - selectedPoint) <= 1e-12)) {
+  if (session.samples.some((sample) => Math.abs(sample.x - selectedPoint) <= 1e-6)) {
     return { accepted: false, message: "В этой точке функция уже вычислена.", session };
   }
 
@@ -222,33 +241,37 @@ export function stepBrokenLines(
     message: null,
   });
 
+  const matchedRecommendation =
+    session.nextPoint !== null && Math.abs(selectedPoint - session.nextPoint) <= 0.005;
+
   return {
     accepted: true,
-    message:
-      session.nextPoint !== null && Math.abs(selectedPoint - session.nextPoint) <= 1e-8
-        ? "Выбрана точка с наименьшей нижней оценкой."
-        : "Точка добавлена; сравните её с кандидатом из отрезка с наименьшей нижней оценкой.",
+    message: matchedRecommendation
+      ? "Выбрана точка с наименьшей нижней оценкой; ломаная обновлена."
+      : "Точка добавлена в ломаную (она отличается от минимума нижней оценки, поэтому сходимость может занять больше шагов).",
     session: next,
   };
 }
 
-/** Learning-mode entry point: checks the student's function evaluation before adding the sample. */
 export function submitBrokenLinesSample(
   session: BrokenLinesSession,
   selectedPoint: number,
   submittedValue: number,
-  model: ReactorModel = MISSION_CONFIG.reactor,
+  model: DieselModel = MISSION_CONFIG.diesel,
+  arithmeticTolerance = 0.002,
 ): BrokenLinesStepResult {
   if (!Number.isFinite(submittedValue)) {
-    return { accepted: false, message: "Введите конечное значение функции в выбранной точке.", session };
+    return { accepted: false, message: "Введите конечное значение функции или формулу в выбранной точке.", session };
+  }
+  if (!Number.isFinite(selectedPoint)) {
+    return { accepted: false, message: "Точка x должна быть конечным числом.", session };
   }
 
   const expectedValue = objective(selectedPoint, model);
-  const arithmeticTolerance = Math.max(1e-8, session.tolerance * 1e-4);
   if (Math.abs(submittedValue - expectedValue) > arithmeticTolerance) {
     return {
       accepted: false,
-      message: `Значение не совпадает с C(x) при x=${selectedPoint}. Проверьте квадратный член, линейный член и синусоидальную добавку.`,
+      message: `Введённое значение ${submittedValue.toFixed(4)} не совпадает с C(${selectedPoint.toFixed(4)}). Проверьте квадрат (x−0,7)², слагаемое 0,4x и 0,03·sin(6πx) в радианах.`,
       session,
     };
   }
@@ -259,7 +282,7 @@ export function submitBrokenLinesSample(
 export function solveBrokenLinesToEnd(
   lower: number,
   upper: number,
-  model: ReactorModel = MISSION_CONFIG.reactor,
+  model: DieselModel = MISSION_CONFIG.diesel,
 ): BrokenLinesSession {
   let session = createBrokenLinesSession(lower, upper, model);
 

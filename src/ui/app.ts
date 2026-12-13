@@ -1,190 +1,264 @@
-export type Screen = "mission" | "cycle" | "result";
-
-import { renderStations, type StationState } from "./stations.ts";
+import {
+  collectShiftDecisions,
+  getActiveDieselLoad,
+  type GameSession,
+  type StationId,
+} from "../app/session.ts";
+import { MISSION_CONFIG, getShiftEvent } from "../domain/mission.ts";
 import { getMissionStatus } from "../domain/model.ts";
+import { getAverageVillageHappiness } from "../world/simulation.ts";
+import type { WorldState } from "../world/types.ts";
+import { renderStationModal, type ModalMode } from "./stations.ts";
 
-const screens: readonly Screen[] = ["mission", "cycle", "result"];
+export type Screen = "mission" | "shift" | "result";
 
-export function isScreen(value: string): value is Screen {
-  return screens.some((screen) => screen === value);
+function fmt(v: number, digits = 2): string {
+  return v.toFixed(digits).replace(".", ",");
 }
 
-const navigationLabels: Record<Screen, string> = {
-  mission: "Миссия",
-  cycle: "Игровой цикл",
-  result: "Результат",
-};
-
-function navigation(activeScreen: Screen): string {
-  return screens
-    .map((screen, index) => {
-      const active = screen === activeScreen;
-      return `
-        <button class="nav-link${active ? " is-active" : ""}" type="button"
-          data-screen="${screen}" aria-current="${active ? "page" : "false"}">
-          <span class="nav-index">0${index + 1}</span>
-          <span>${navigationLabels[screen]}</span>
-        </button>`;
-    })
-    .join("");
+function safe(v: string): string {
+  return v.replace(/[&<>"']/g, (ch) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] ?? ch,
+  );
 }
 
-function resource(label: string, value: string, icon: string, tone: string): string {
+export function renderHud(session: GameSession, screen: Screen, world: WorldState): string {
+  const { state } = session;
+  const event = getShiftEvent(Math.min(state.completedShifts, MISSION_CONFIG.totalShifts - 1));
+  const status = getMissionStatus(state);
+  const avgHappiness = getAverageVillageHappiness(world);
+
+  const tasks: Array<{ id: StationId; label: string; done: boolean }> = [
+    { id: "diesel", label: "01 Дизель", done: getActiveDieselLoad(session) !== null },
+    { id: "lagrange", label: "02 Сеть", done: session.lagrangeSession.phase === "complete" },
+    { id: "simplex", label: "03 Цех", done: session.productionPlan !== null },
+    { id: "dp", label: "04 Ремонт", done: session.dpSession.complete },
+  ];
+  const ready = collectShiftDecisions(session) !== null;
+  const needsBranchClose = !state.assets.branchDamaged && !session.switches.branch && status.kind === "ongoing";
+
+  const selectedNpc = world.selectedNpcId
+    ? world.npcs.find((n) => n.id === world.selectedNpcId) ?? null
+    : null;
+
+  const activityNames: Record<string, string> = {
+    working: "Работает на участке",
+    eating: "Ест в столовой",
+    hauling: "Носит материалы",
+    resting: "Отдыхает дома",
+    freezing: "Мёрзнет без света",
+  };
+
   return `
-    <div class="resource-item">
-      <span class="resource-icon ${tone}" aria-hidden="true">${icon}</span>
-      <span class="resource-copy"><span class="resource-label">${label}</span>
-      <strong>${value}</strong></span>
-    </div>`;
-}
-
-function displayNumber(value: number): string {
-  return value.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
-}
-
-function resourcePanel(state: StationState): string {
-  const { colony } = state;
-  return `
-    <section class="resource-panel" aria-labelledby="resources-title">
-      <div class="section-heading">
-        <div><p class="eyebrow">СОСТОЯНИЕ КОЛОНИИ</p><h2 id="resources-title">Запасы</h2></div>
-        <span class="cycle-chip">ЦИКЛ ${colony.completedCycles}/${2}</span>
+    <header class="hud-top">
+      <div class="hud-brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <strong>Последняя линия</strong>
+          <small>${safe(event.title)} · ${safe(event.weatherLabel)}</small>
+        </div>
       </div>
-      <div class="resource-list">
-        ${resource("Еда", displayNumber(colony.resources.food), "F", "tone-food")}
-        ${resource("Вода", displayNumber(colony.resources.water), "W", "tone-water")}
-        ${resource("Руда", displayNumber(colony.resources.ore), "O", "tone-ore")}
-        ${resource("Комплекты", displayNumber(colony.resources.kits), "K", "tone-kit")}
-        ${resource("Топливо", displayNumber(colony.resources.fuel), "B", "tone-fuel")}
+
+      <div class="hud-stocks" aria-label="Запасы посёлка">
+        <span class="hud-pill"><b>Топливо</b> ${fmt(state.fuel)}</span>
+        <span class="hud-pill"><b>Вода</b> ${fmt(state.water)} <small>/ ≥1,5</small></span>
+        <span class="hud-pill"><b>Батарея</b> ${fmt(state.batteryCharge)}/${fmt(state.batteryCapacity, 1)}</span>
+        <span class="hud-pill"><b>Комфорт</b> ${state.comfort}/5</span>
+        <span class="hud-pill ${avgHappiness >= 70 ? "is-ok" : avgHappiness < 45 ? "is-danger" : "is-warn"}"><b>Счастье</b> ${avgHappiness}%</span>
+        <span class="hud-pill"><b>Склад</b> М:${fmt(state.metal, 1)} К:${fmt(state.components, 1)} Каб:${fmt(state.cable, 1)} Зап:${fmt(state.parts, 1)}</span>
+        <span class="hud-pill ${state.assets.branchDamaged ? "is-danger" : session.switches.branch ? "is-ok" : "is-warn"}">
+          <b>Линия</b> ${state.assets.branchDamaged ? "Обрыв" : session.switches.branch ? "Запитана" : "Выкл."}
+        </span>
       </div>
-      <div class="colony-status">
-        <div><span>Жители</span><strong>${colony.residents}</strong></div>
-        <div><span>Устойчивость</span><strong>${displayNumber(colony.stability)} <small>/ 10</small></strong></div>
+
+      <div class="hud-actions">
+        <button type="button" class="hud-btn" data-screen="mission">Брифинг</button>
+        <a class="hud-link" href="./guide.html" target="_blank" rel="noopener">Памятка ↗</a>
+        ${session.history.length > 0 ? `<button type="button" class="hud-btn" data-screen="result">Отчёт</button>` : ""}
+        <button type="button" class="hud-btn" data-game-action="restart-mission">Заново</button>
       </div>
-      <p class="panel-note">Очки развития: ${colony.developmentPoints} · построек: ${Object.values(colony.buildings).filter(Boolean).length}</p>
-    </section>`;
-}
+    </header>
 
-function baseMap(): string {
-  return `
-    <svg class="base-map" viewBox="0 0 640 300" role="img" aria-labelledby="map-title map-desc">
-      <title id="map-title">Схема базы Space Colony</title>
-      <desc id="map-desc">Командный центр соединён с реактором, фермой, заводом и жилым модулем.</desc>
-      <defs>
-        <linearGradient id="planet-glow" x1="0" x2="1" y1="0" y2="1">
-          <stop offset="0" stop-color="#1e3944"/><stop offset="1" stop-color="#13232e"/>
-        </linearGradient>
-      </defs>
-      <ellipse cx="320" cy="150" rx="292" ry="125" fill="url(#planet-glow)" stroke="#29414c" />
-      <path d="M124 153H245M395 153H515M320 99V76M320 207V232" class="map-link" />
-      <circle cx="320" cy="153" r="53" class="map-node map-command" />
-      <circle cx="124" cy="153" r="38" class="map-node map-reactor" />
-      <circle cx="515" cy="153" r="38" class="map-node map-farm" />
-      <circle cx="320" cy="76" r="29" class="map-node map-factory" />
-      <circle cx="320" cy="232" r="29" class="map-node map-habitat" />
-      <text x="320" y="149" class="map-label" text-anchor="middle">ЦЕНТР</text>
-      <text x="320" y="166" class="map-caption" text-anchor="middle">колонии</text>
-      <text x="124" y="207" class="map-caption" text-anchor="middle">реактор</text>
-      <text x="515" y="207" class="map-caption" text-anchor="middle">ферма</text>
-      <text x="320" y="36" class="map-caption" text-anchor="middle">завод</text>
-      <text x="320" y="283" class="map-caption" text-anchor="middle">жилой модуль</text>
-      <text x="124" y="159" class="map-symbol" text-anchor="middle">⚡</text>
-      <text x="515" y="159" class="map-symbol" text-anchor="middle">✦</text>
-      <text x="320" y="83" class="map-symbol map-symbol-small" text-anchor="middle">⌁</text>
-      <text x="320" y="239" class="map-symbol map-symbol-small" text-anchor="middle">⌂</text>
-    </svg>`;
-}
+    ${
+      screen === "shift" && status.kind === "ongoing"
+        ? `
+      <div class="hud-bottom">
+        <div class="hud-tasks" aria-label="Консоли смены">
+          ${tasks
+            .map(
+              (t) => `<button type="button" class="task-pill${t.done ? " is-done" : ""}" data-open-station="${t.id}">
+                <span>${t.done ? "✓" : "○"}</span> ${t.label}
+              </button>`,
+            )
+            .join("")}
+          <button type="button" class="task-pill task-commit${ready ? " is-ready" : ""}" data-open-preview>
+            ${ready ? "▶ Запустить смену" : "Предпросмотр смены"}
+          </button>
+        </div>
 
-function missionScreen(): string {
-  return `
-    <section class="page-intro">
-      <p class="eyebrow">МИССИЯ 01 · ПОДГОТОВКА К ПОСАДКЕ</p>
-      <h1>Удержите колонию<br /><span>и подготовьте её к росту.</span></h1>
-      <p class="intro-copy">Настройте реактор, распределите энергию, запустите производство и решите, какой модуль построить. Изменения перейдут в следующий цикл.</p>
-      <button class="primary-button" type="button" data-screen="cycle">
-        Перейти к циклу <span aria-hidden="true">→</span>
-      </button>
-    </section>
-    <section class="panel map-panel" aria-labelledby="map-heading">
-      <div class="section-heading">
-        <div><p class="eyebrow">ПЛАН БАЗЫ</p><h2 id="map-heading">Схема колонии</h2></div>
-        <span class="status-pill"><span class="status-dot"></span> СИСТЕМЫ ОЖИДАЮТ</span>
+        <div class="hud-controls-hint">
+          <span><b>WASD</b> — бегать</span>
+          <span><b>E / Клик по зданию</b> — пульт</span>
+          <span><b>Клик по жителю</b> — дела и еда</span>
+        </div>
       </div>
-      ${baseMap()}
-      <p class="panel-note">Схема показывает базовую инфраструктуру. Улучшения появятся в следующих этапах разработки.</p>
-    </section>
-    <section class="method-strip" aria-label="Порядок работы в цикле">
-      <div><span>01</span><strong>Реактор</strong><small>метод ломаных</small></div>
-      <b aria-hidden="true">→</b>
-      <div><span>02</span><strong>Энергия</strong><small>множители Лагранжа</small></div>
-      <b aria-hidden="true">→</b>
-      <div><span>03</span><strong>Производство</strong><small>симплекс-метод</small></div>
-      <b aria-hidden="true">→</b>
-      <div><span>04</span><strong>Развитие</strong><small>динамическое программирование</small></div>
-    </section>`;
+      ${
+        selectedNpc
+          ? `<div class="villager-card">
+              <div class="villager-card-head">
+                <strong>${safe(selectedNpc.name)}</strong>
+                <button type="button" class="icon-close" data-close-villager aria-label="Закрыть карточку жителя">✕</button>
+              </div>
+              <div class="villager-bars">
+                <span><b>Работа:</b> ${safe(selectedNpc.jobTitle)}</span>
+                <span><b>Занятие:</b> ${activityNames[selectedNpc.activity] ?? selectedNpc.activity}</span>
+                <span><b>Сытость (Еда):</b> ${Math.round(selectedNpc.hunger)}%</span>
+                <span><b>Счастье:</b> ${selectedNpc.happiness}%</span>
+                <span style="color:#e5cfa0;margin-top:4px;font-family:inherit;font-style:italic;">«${safe(selectedNpc.rumor)}»</span>
+              </div>
+            </div>`
+          : ""
+      }
+      ${
+        needsBranchClose
+          ? `<div class="world-alert">
+              <span>Ответвление отремонтировано! Подойдите к столбу у жилых блоков или нажмите:</span>
+              <button type="button" class="primary-button" data-toggle-switch="branch">Включить ответвление</button>
+            </div>`
+          : ""
+      }
+      ${
+        session.shiftDiffs.length > 0 && state.completedShifts === 1
+          ? `<div class="world-toast">
+              <strong>Смена 2 началась:</strong> ${safe(session.shiftDiffs.slice(0, 3).join(" · "))}
+            </div>`
+          : ""
+      }
+    `
+        : ""
+    }
+  `;
 }
 
-function cycleScreen(stations: StationState): string {
-  return renderStations(stations);
-}
-
-function resultScreen(state: StationState): string {
-  if (state.lastResult) {
-    const status = getMissionStatus(state.colony);
-    const ledger = state.lastResult.resourceLedger;
-    const lossReasons = {
-      "food-depleted": "не хватило еды",
-      "fuel-depleted": "исчерпано топливо",
-      "stability-too-low": "устойчивость упала ниже минимума",
-      "reactor-infeasible": "недостаточно топлива для минимальной мощности реактора",
-      "development-target-missed": "не набрано нужное число очков развития",
-      "development-target-reached": "цель развития достигнута",
-    } as const;
-    const entries = ledger ? (Object.entries(ledger) as Array<[keyof typeof ledger, (typeof ledger)[keyof typeof ledger]]>).map(([id, entry]) => `<div><span>${{ food: "Еда", water: "Вода", ore: "Руда", kits: "Комплекты", fuel: "Топливо" }[id]}</span><strong>${displayNumber(entry.before)} → ${displayNumber(entry.after)}</strong><small>+${displayNumber(entry.added)} / −${displayNumber(entry.spent)}</small></div>`).join("") : "";
-    const endMessage = status.kind === "won" ? "Миссия выполнена: колония выжила и цель развития достигнута." : status.kind === "lost" ? `Миссия окончена: ${status.reason ? lossReasons[status.reason] : "условия миссии не выполнены"}.` : "Колония пережила цикл. Новое состояние уже используется на станциях следующего цикла.";
-    return `<section class="page-intro compact-intro"><p class="eyebrow">ОТЧЁТ · ЦИКЛ ${state.lastResult.cycleNumber}</p><h1>Последствия решений</h1><p class="intro-copy">${endMessage}</p></section><section class="panel cycle-report"><div class="report-summary"><div><span>Устойчивость</span><strong>${displayNumber(state.lastResult.stabilityBefore)} → ${displayNumber(state.lastResult.stabilityAfter)}</strong></div><div><span>Очки развития</span><strong>+${state.lastResult.developmentPointsGained} · всего ${state.colony.developmentPoints}</strong></div><div><span>Статус миссии</span><strong>${status.kind === "won" ? "ПОБЕДА" : status.kind === "lost" ? "ЗАВЕРШЕНА" : "ПРОДОЛЖАЕТСЯ"}</strong></div></div><div class="ledger-grid">${entries}</div><div class="report-buildings"><span>Постройки:</span> ${Object.entries(state.colony.buildings).filter(([, built]) => built).map(([id]) => ({ greenhouse: "Теплица", waterPurifier: "Водоочиститель", drill: "Буровая", workshop: "Мастерская" }[id as "greenhouse" | "waterPurifier" | "drill" | "workshop"])).join(" · ") || "нет"}</div><div class="cycle-review-actions">${status.kind === "ongoing" ? `<button type="button" class="primary-button" data-screen="cycle">Перейти к циклу ${state.colony.completedCycles + 1} →</button>` : `<button type="button" class="secondary-button" data-game-action="restart-mission">Начать новую миссию</button>`}</div></section>`;
-  }
+function renderMissionBriefing(session: GameSession): string {
   return `
-    <section class="page-intro compact-intro">
-      <p class="eyebrow">ОТЧЁТ МИССИИ</p>
-      <h1>Результат цикла</h1>
-      <p class="intro-copy">После прохождения миссии здесь появятся изменения запасов, состояние колонии и набранные очки развития.</p>
-    </section>
-    <section class="panel empty-result">
-      <div class="result-orbit" aria-hidden="true"><span>SC</span></div>
-      <p class="eyebrow">ПОКА НЕТ ДАННЫХ</p>
-      <h2>Миссия ещё не запущена</h2>
-      <p>Запустите миссию и пройдите станции оптимизации, чтобы сформировать отчёт о последствиях решений.</p>
-      <button class="secondary-button" type="button" data-screen="mission">Вернуться к миссии</button>
-    </section>`;
+    <div class="modal-backdrop">
+      <section class="modal-dialog modal-briefing panel" role="dialog" aria-modal="true" aria-label="Миссия После шторма">
+        <p class="eyebrow">МИССИЯ · ПОСЛЕ ШТОРМА · 2 СМЕНЫ</p>
+        <h1>Посёлок ждёт электричества</h1>
+        <p class="intro-copy">
+          Шторм оборвал ответвление к двум жилым блокам. Вы — дежурный инженер.
+          Бегайте по посёлку (<strong>WASD</strong> или клик по земле), подходите к станциям, столовой и рубильникам, нажимайте <strong>E</strong> для настройки оборудования.
+          Ошибки в расчётах вызывают короткие замыкания и взрывы на объектах!
+        </p>
+        <div class="briefing-goals">
+          <div><span>Цель 1</span><strong>Починить и включить ответвление</strong></div>
+          <div><span>Цель 2</span><strong>Удержать воду ≥ 1,5 и комфорт ≥ 3</strong></div>
+          <div><span>Цель 3</span><strong>Накормить и порадовать жителей</strong></div>
+        </div>
+        <div class="preview-actions">
+          <button type="button" class="primary-button" data-screen="shift">
+            ${session.state.completedShifts === 0 ? "Выйти в посёлок (Смена 1) →" : "Продолжить смену →"}
+          </button>
+          <a class="secondary-button" href="./guide.html" target="_blank" rel="noopener">Памятка</a>
+        </div>
+      </section>
+    </div>
+  `;
 }
 
-const screenContent: Record<Screen, () => string> = {
-  mission: missionScreen,
-  cycle: () => "",
-  result: () => "",
-};
+function renderResultOverlay(session: GameSession, world: WorldState): string {
+  const { state, history, learning } = session;
+  const status = getMissionStatus(state);
 
-export function renderApp(activeScreen: Screen, stations: StationState): string {
+  const reasonLabels: Record<string, string> = {
+    "water-depleted": "запас воды полностью исчерпан",
+    "water-below-target": "запас воды на финише меньше целевого порога 1,5",
+    "comfort-too-low": "комфорт посёлка упал ниже критического минимума 2",
+    "comfort-below-target": "комфорт на финише меньше целевого уровня 3",
+    "fuel-depleted": "топливо полностью исчерпано",
+    "diesel-infeasible": "топлива недостаточно для минимального запуска дизель-генератора",
+    "branch-still-damaged": "ответвление к двум жилым блокам осталось оборванным",
+    "branch-disconnected": "ответвление не было подключено выключателем во второй смене",
+    "mission-succeeded": "ответвление восстановлено, вода, тепло и счастье жителей удержаны",
+  };
+
+  const totalHints = Object.values(learning).reduce((s, l) => s + l.hintsUsed, 0);
+  const totalErrors = Object.values(learning).reduce((s, l) => s + l.errorCount, 0);
+  const avgHappiness = getAverageVillageHappiness(world);
+
   return `
-    <div class="app-shell">
-      <aside class="sidebar">
-        <a class="brand" href="#mission" data-screen="mission" aria-label="Space Colony — на главную">
-          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-          <span><strong>SPACE</strong><small>COLONY</small></span>
-        </a>
-        <div class="sidebar-label">КОМАНДНЫЙ ЦЕНТР</div>
-        <nav class="main-nav" aria-label="Основная навигация">${navigation(activeScreen)}</nav>
-        <a class="user-guide-link" href="./guide.html" target="_blank" rel="noreferrer">Как играть <span aria-hidden="true">↗</span></a>
-        ${resourcePanel(stations)}
-        <div class="sidebar-footer"><span class="online-dot"></span> ПРОТОТИП · ЭТАП 6</div>
-      </aside>
-      <main class="main-content" tabindex="-1">
-        <header class="topbar">
-          <div><span class="breadcrumb">SPACE COLONY</span><span class="breadcrumb-separator">/</span><span>${navigationLabels[activeScreen]}</span></div>
-          <div class="cycle-progress"><span>МИССИЯ</span><strong>${String(stations.colony.completedCycles).padStart(2, "0")} <small>/ 02</small></strong></div>
+    <div class="modal-backdrop">
+      <section class="modal-dialog panel" role="dialog" aria-modal="true" aria-label="Итоги смены">
+        <header class="modal-header">
+          <div>
+            <p class="eyebrow">ОТЧЁТ ПОСЁЛКА · СМЕНА ${state.completedShifts} ИЗ ${MISSION_CONFIG.totalShifts}</p>
+            <h2>${
+              status.kind === "won"
+                ? "Победа: свет вернулся во все дома!"
+                : status.kind === "lost"
+                  ? "Авария: электроснабжение сорвано"
+                  : "Смена завершена — посёлок переходит к следующей"
+            }</h2>
+          </div>
+          ${status.kind === "ongoing" ? `<button type="button" class="icon-close" data-screen="shift" aria-label="Продолжить">✕</button>` : ""}
         </header>
-        <div class="screen-content">${activeScreen === "cycle" ? cycleScreen(stations) : activeScreen === "result" ? resultScreen(stations) : screenContent[activeScreen]()}</div>
-      </main>
-    </div>`;
+        <div class="modal-body report-panel">
+          <p class="intro-copy">${safe(status.reason ? reasonLabels[status.reason] ?? "" : "Жители и объекты получили новое состояние сети.")}</p>
+
+          <div class="report-summary">
+            <div><span>Ответвление</span><strong>${state.assets.branchDamaged ? "Обрыв" : session.switches.branch ? "Запитано" : "Выкл."}</strong></div>
+            <div><span>Вода</span><strong>${fmt(state.water)} (цель ≥ 1,5)</strong></div>
+            <div><span>Комфорт</span><strong>${state.comfort} / 5 (цель ≥ 3)</strong></div>
+            <div><span>Счастье жителей</span><strong>${avgHappiness}%</strong></div>
+          </div>
+
+          <div class="subcard">
+            <div class="subcard-head">
+              <strong>Самостоятельность по методам</strong>
+              <span>Аварий/ошибок: ${totalErrors} · Подсказок: ${totalHints}</span>
+            </div>
+            <div class="report-summary">
+              <div><span>Ломаные</span><strong>попыток ${learning.diesel.attempts.length}, подсказок ${learning.diesel.hintsUsed}</strong></div>
+              <div><span>Лагранж</span><strong>попыток ${learning.lagrange.attempts.length}, подсказок ${learning.lagrange.hintsUsed}</strong></div>
+              <div><span>Симплекс</span><strong>попыток ${learning.simplex.attempts.length}, подсказок ${learning.simplex.hintsUsed}</strong></div>
+              <div><span>DP</span><strong>попыток ${learning.dp.attempts.length}, подсказок ${learning.dp.hintsUsed}</strong></div>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <div class="subcard-head"><strong>Хроника смен</strong><span>Причина и следствие</span></div>
+            ${history
+              .map(
+                (entry) => `
+              <div class="history-block">
+                <strong>Смена ${entry.shiftNumber}</strong>
+                <ul class="compact-list">${entry.result.causalNotes.map((n) => `<li>${safe(n)}</li>`).join("")}</ul>
+              </div>`,
+              )
+              .join("")}
+          </div>
+
+          <div class="preview-actions">
+            ${
+              status.kind === "ongoing"
+                ? `<button type="button" class="primary-button" data-screen="shift">Продолжить в посёлке (Смена ${state.completedShifts + 1}) →</button>`
+                : `<button type="button" class="primary-button" data-game-action="restart-mission">Пройти миссию заново</button>`
+            }
+          </div>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+export function renderOverlayLayer(
+  session: GameSession,
+  screen: Screen,
+  modal: ModalMode,
+  world: WorldState,
+): string {
+  if (screen === "mission") return renderMissionBriefing(session);
+  if (screen === "result") return renderResultOverlay(session, world);
+  return renderStationModal(session, modal);
 }

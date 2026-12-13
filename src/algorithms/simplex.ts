@@ -1,5 +1,5 @@
 import { MISSION_CONFIG } from "../domain/mission.ts";
-import type { ColonyState, EnergyAllocation, MissionConfig, ProductionPlan } from "../domain/types.ts";
+import type { GridState, MissionConfig, ProductionPlan } from "../domain/types.ts";
 
 export interface SimplexConstraint {
   name: string;
@@ -99,7 +99,7 @@ export function createSimplexSession(
       problem,
       tolerance,
       maxIterations,
-      "Начальная симплекс-таблица должна быть конечной и иметь допустимое базисное решение (правая часть неотрицательна).",
+      "Начальная симплекс-таблица должна быть конечной и иметь неотрицательные правые части.",
     );
   }
 
@@ -139,8 +139,12 @@ export function createSimplexSession(
 function refreshStatus(session: SimplexSession): SimplexSession {
   if (session.status === "invalid" || session.status === "iteration-limit") return session;
   const suggestion = getNextPivot(session);
-  if (suggestion.kind === "optimal") return { ...session, status: "optimal", message: "Достигнут критерий оптимальности." };
-  if (suggestion.kind === "unbounded") return { ...session, status: "unbounded", message: "Целевая функция не ограничена на допустимой области." };
+  if (suggestion.kind === "optimal") {
+    return { ...session, status: "optimal", message: "Достигнут критерий оптимальности." };
+  }
+  if (suggestion.kind === "unbounded") {
+    return { ...session, status: "unbounded", message: "Целевая функция не ограничена на допустимой области." };
+  }
   return { ...session, status: "ready", message: null };
 }
 
@@ -210,7 +214,6 @@ function pivotTableau(session: SimplexSession, rowIndex: number, columnIndex: nu
   return tableau;
 }
 
-/** Performs one pivot only when the submitted column and row match the simplex rules. */
 export function stepSimplex(
   session: SimplexSession,
   enteringColumn: number,
@@ -232,14 +235,14 @@ export function stepSimplex(
   if (enteringColumn !== expected.enteringColumn) {
     return {
       accepted: false,
-      message: "Сверьте индексную строку и выберите небазисную переменную с наиболее отрицательным коэффициентом.",
+      message: "Неверный разрешающий столбец: выберите столбец индексной строки Z с наиболее отрицательным коэффициентом.",
       session,
     };
   }
   if (leavingRow !== expected.leavingRow) {
     return {
       accepted: false,
-      message: "Выполните ratio test по строкам с положительным элементом разрешающего столбца и выберите наименьшее неотрицательное отношение.",
+      message: "Неверная разрешающая строка: выполните ratio test (b / aᵢⱼ) только по строкам с положительным элементом столбца и выберите минимальное отношение.",
       session,
     };
   }
@@ -284,8 +287,8 @@ export function stepSimplex(
     accepted: true,
     message:
       refreshed.status === "optimal"
-        ? "Pivot выполнен; найден оптимум."
-        : "Pivot выполнен. Перейдите к следующей таблице.",
+        ? "Pivot выполнен; достигнут оптимальный план мастерской."
+        : "Pivot выполнен. Проверьте новую индексную строку для следующего шага.",
     session: refreshed,
   };
 }
@@ -316,8 +319,12 @@ export function solveSimplexToEnd(sessionOrProblem: SimplexSession | SimplexProb
 
   while (session.status === "ready") {
     const suggestion = getNextPivot(session);
-    if (suggestion.kind === "optimal") return { ...session, status: "optimal", message: "Достигнут критерий оптимальности." };
-    if (suggestion.kind === "unbounded") return { ...session, status: "unbounded", message: "Целевая функция не ограничена на допустимой области." };
+    if (suggestion.kind === "optimal") {
+      return { ...session, status: "optimal", message: "Достигнут критерий оптимальности." };
+    }
+    if (suggestion.kind === "unbounded") {
+      return { ...session, status: "unbounded", message: "Целевая функция не ограничена на допустимой области." };
+    }
     const step = stepSimplex(session, suggestion.enteringColumn, suggestion.leavingRow);
     if (!step.accepted) return { ...session, status: "invalid", message: step.message };
     session = step.session;
@@ -327,52 +334,51 @@ export function solveSimplexToEnd(sessionOrProblem: SimplexSession | SimplexProb
 }
 
 export function createProductionSimplexProblem(
-  state: ColonyState,
-  energy: EnergyAllocation,
+  state: GridState,
+  workshopEnergy: number,
   config: MissionConfig = MISSION_CONFIG,
 ): SimplexProblem {
-  const { production, buildings } = config;
-  const foodLimit =
-    production.baseFoodCapacity +
-    energy.farm +
-    (state.buildings.greenhouse ? buildings.greenhouse.foodCapacityBonus : 0);
-  const kitLimit =
-    production.baseKitCapacity +
-    energy.factory +
-    (state.buildings.workshop ? buildings.workshop.kitCapacityBonus : 0);
-
+  const { production } = config;
   return {
-    variableNames: ["f", "k"],
-    objective: [production.foodObjectiveWeight, production.kitsObjectiveWeight],
+    variableNames: ["c", "p"],
+    objective: [production.cableObjectiveWeight, production.partsObjectiveWeight],
     constraints: [
       {
-        name: "Запас воды",
-        coefficients: [production.waterPerFood, production.waterPerKit],
-        bound: state.resources.water,
+        name: "Лимит намотки кабеля",
+        coefficients: [1, 0],
+        bound: production.cableMax,
       },
       {
-        name: "Запас руды",
-        coefficients: [production.orePerFood, production.orePerKit],
-        bound: state.resources.ore,
+        name: "Энергия мастерской",
+        coefficients: [1, 1],
+        bound: Math.max(0, workshopEnergy),
       },
-      { name: "Мощность фермы", coefficients: [1, 0], bound: foodLimit },
-      { name: "Мощность завода", coefficients: [0, 1], bound: kitLimit },
+      {
+        name: "Запас металла",
+        coefficients: [production.metalPerCable, production.metalPerPart],
+        bound: Math.max(0, state.metal),
+      },
+      {
+        name: "Запас компонентов",
+        coefficients: [production.componentsPerCable, production.componentsPerPart],
+        bound: Math.max(0, state.components),
+      },
     ],
   };
 }
 
 export function solveProductionPlanToEnd(
-  state: ColonyState,
-  energy: EnergyAllocation,
+  state: GridState,
+  workshopEnergy: number,
   config: MissionConfig = MISSION_CONFIG,
 ): { session: SimplexSession; plan: ProductionPlan | null; objectiveValue: number | null } {
-  const session = solveSimplexToEnd(createProductionSimplexProblem(state, energy, config));
+  const session = solveSimplexToEnd(createProductionSimplexProblem(state, workshopEnergy, config));
   const solution = getSimplexSolution(session);
 
   return {
     session,
     plan: solution
-      ? { food: solution.originalVariables[0] ?? 0, kits: solution.originalVariables[1] ?? 0 }
+      ? { cable: solution.originalVariables[0] ?? 0, parts: solution.originalVariables[1] ?? 0 }
       : null,
     objectiveValue: solution?.objectiveValue ?? null,
   };
