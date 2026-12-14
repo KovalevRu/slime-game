@@ -1,14 +1,24 @@
 import type { StationId } from "../app/session.ts";
-import type { LineSwitchId } from "../domain/types.ts";
+import type { EnergyAllocation, GridState, LineSwitchId, LineSwitchSet, UpgradeId } from "../domain/types.ts";
 
 export const WORLD_WIDTH = 1800;
 export const WORLD_HEIGHT = 1200;
 export const VIEW_WIDTH = 1280;
 export const VIEW_HEIGHT = 740;
+export const OVERVIEW_ZOOM = Math.min(VIEW_WIDTH / WORLD_WIDTH, VIEW_HEIGHT / WORLD_HEIGHT);
+export const MIN_CAMERA_ZOOM = OVERVIEW_ZOOM;
+export const MAX_CAMERA_ZOOM = 1.4;
 
 export interface Vec2 {
   x: number;
   y: number;
+}
+
+export interface CameraState {
+  x: number;
+  y: number;
+  zoom: number;
+  overview: boolean;
 }
 
 export interface BuildingZone {
@@ -19,8 +29,7 @@ export interface BuildingZone {
   y: number;
   w: number;
   h: number;
-  station: StationId;
-  interactRadius: number;
+  station: StationId | null;
 }
 
 export interface SwitchPole {
@@ -28,29 +37,22 @@ export interface SwitchPole {
   label: string;
   x: number;
   y: number;
-  interactRadius: number;
 }
 
-export interface PlayerEntity {
+export interface BuildSlot {
+  id: UpgradeId;
+  title: string;
+  shortLabel: string;
   x: number;
   y: number;
-  vx: number;
-  vy: number;
-  facing: number;
-  walkCycle: number;
-  target: Vec2 | null;
-  carrying: "none" | "soup" | "cable";
-  hp: number;
-  maxHp: number;
-  hasSword: boolean;
-  slashTimer: number;
-  slashCooldown: number;
-  slashAngle: number;
-  hurtTimer: number;
+  w: number;
+  h: number;
+  cablePoints: readonly Vec2[];
+  npcVisitPoint: Vec2;
 }
 
 export type NpcRole = "resident" | "worker" | "waterCarrier" | "cook";
-export type NpcActivity = "working" | "eating" | "hauling" | "resting" | "freezing";
+export type NpcActivity = "working" | "resting" | "hauling" | "chilling";
 
 export interface NpcEntity {
   id: string;
@@ -58,17 +60,11 @@ export interface NpcEntity {
   jobTitle: string;
   role: NpcRole;
   activity: NpcActivity;
-  hp: number;
-  maxHp: number;
-  alive: boolean;
-  hurtTimer: number;
-  hunger: number;
   happiness: number;
   x: number;
   y: number;
   waypoints: readonly Vec2[];
-  canteenIndex: number;
-  workIndex: number;
+  restIndex: number;
   waypointIndex: number;
   waitTimer: number;
   speed: number;
@@ -77,41 +73,10 @@ export interface NpcEntity {
   color: string;
   hatColor: string;
   hairColor: string;
-  carryItem: "none" | "crate" | "bucket" | "soup" | "wrench";
+  carryItem: "none" | "crate" | "bucket" | "wrench";
   bubbleText: string | null;
   bubbleTimer: number;
   rumor: string;
-}
-
-export interface BugEntity {
-  id: string;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  hp: number;
-  maxHp: number;
-  speed: number;
-  facing: number;
-  legCycle: number;
-  attackCooldown: number;
-  hurtTimer: number;
-  isBoss: boolean;
-}
-
-export interface BloodDecal {
-  x: number;
-  y: number;
-  radius: number;
-  color: string;
-}
-
-export interface GraveSite {
-  x: number;
-  y: number;
-  name: string;
-  role: string;
-  isHero: boolean;
 }
 
 export interface Particle {
@@ -123,23 +88,7 @@ export interface Particle {
   maxLife: number;
   size: number;
   color: string;
-  kind: "smoke" | "spark" | "water" | "rain" | "dust" | "fire" | "steam" | "ripple" | "blood" | "ichor";
-}
-
-export interface ExplosionEffect {
-  x: number;
-  y: number;
-  life: number;
-  maxLife: number;
-  maxRadius: number;
-  kind: "spark" | "blast";
-  label: string;
-}
-
-export interface ScorchDecal {
-  x: number;
-  y: number;
-  radius: number;
+  kind: "smoke" | "spark" | "water" | "rain" | "steam" | "ripple";
 }
 
 export interface FloatingCallout {
@@ -151,49 +100,34 @@ export interface FloatingCallout {
   maxLife: number;
 }
 
-export interface WorldHazard {
-  x: number;
-  y: number;
-  zoneId: string;
-  title: string;
-  timer: number;
-  maxTimer: number;
-}
-
-export type InteractTarget =
-  | { kind: "hazard"; hazard: WorldHazard }
-  | { kind: "building"; zone: BuildingZone }
-  | { kind: "switch"; pole: SwitchPole }
-  | { kind: "npc"; npc: NpcEntity };
-
 export interface InputState {
   keys: Set<string>;
+}
+
+export interface WorldSnapshot {
+  state: GridState;
+  switches: LineSwitchSet;
+  dieselLoad: number;
+  batteryMode: "charge" | "discharge" | "reserve";
+  pressureLambda: number;
+  allocation: EnergyAllocation;
+  overloaded: boolean;
+  craftProgress: number | null;
+  placingUpgrade: UpgradeId | null;
+  placedUpgrade: UpgradeId | null;
 }
 
 export interface WorldState {
   time: number;
   shiftClock: number;
-  camera: Vec2;
-  player: PlayerEntity;
+  camera: CameraState;
   npcs: NpcEntity[];
-  bugs: BugEntity[];
-  swordPedestal: { x: number; y: number; taken: boolean };
   particles: Particle[];
-  explosions: ExplosionEffect[];
-  scorchDecals: ScorchDecal[];
-  bloodDecals: BloodDecal[];
   callouts: FloatingCallout[];
-  hazard: WorldHazard | null;
-  hazardCooldown: number;
-  shakeTimer: number;
-  shakeIntensity: number;
-  nearestTarget: InteractTarget | null;
   selectedNpcId: string | null;
-  canteenFedShift: boolean;
-  branchSpliced: boolean;
-  bugsKilled: number;
-  graves: GraveSite[];
-  funeralTimer: number;
-  funeralDelayTimer: number;
-  playerDownTimer: number;
+  hoveredZoneId: string | null;
+  hoveredPoleId: LineSwitchId | null;
+  hoveredSlotId: UpgradeId | null;
+  lightningAlpha: number;
+  nextLightningIn: number;
 }

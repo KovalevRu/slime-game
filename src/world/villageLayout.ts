@@ -1,16 +1,15 @@
-import type { BuildingZone, SwitchPole, Vec2 } from "./types.ts";
+import type { BuildSlot, BuildingZone, SwitchPole, Vec2 } from "./types.ts";
 
 export const BUILDING_ZONES: readonly BuildingZone[] = [
   {
     id: "diesel",
     title: "Дизельная станция",
-    subtitle: "Настройка турбины",
+    subtitle: "Метод ломаных · 01",
     x: 265,
     y: 255,
     w: 176,
     h: 118,
     station: "diesel",
-    interactRadius: 132,
   },
   {
     id: "solar",
@@ -21,7 +20,6 @@ export const BUILDING_ZONES: readonly BuildingZone[] = [
     w: 184,
     h: 112,
     station: "diesel",
-    interactRadius: 132,
   },
   {
     id: "battery",
@@ -32,29 +30,26 @@ export const BUILDING_ZONES: readonly BuildingZone[] = [
     w: 164,
     h: 108,
     station: "diesel",
-    interactRadius: 126,
   },
   {
     id: "canteen",
-    title: "Полевая столовая",
-    subtitle: "Еда и отдых людей",
+    title: "Столовая посёлка",
+    subtitle: "Бытовой корпус",
     x: 665,
     y: 250,
     w: 166,
     h: 108,
-    station: "lagrange",
-    interactRadius: 126,
+    station: null,
   },
   {
     id: "substation",
     title: "Подстанция",
-    subtitle: "Распределение тока",
+    subtitle: "Множители Лагранжа · 02",
     x: 645,
     y: 575,
     w: 174,
     h: 126,
     station: "lagrange",
-    interactRadius: 136,
   },
   {
     id: "residential",
@@ -65,7 +60,6 @@ export const BUILDING_ZONES: readonly BuildingZone[] = [
     w: 188,
     h: 122,
     station: "lagrange",
-    interactRadius: 138,
   },
   {
     id: "pump",
@@ -76,48 +70,91 @@ export const BUILDING_ZONES: readonly BuildingZone[] = [
     w: 168,
     h: 118,
     station: "lagrange",
-    interactRadius: 132,
   },
   {
     id: "workshop",
-    title: "Мастерская",
-    subtitle: "Выпуск кабеля и деталей",
+    title: "Производственный цех",
+    subtitle: "Симплекс-метод · 03",
     x: 925,
     y: 915,
     w: 184,
     h: 118,
     station: "simplex",
-    interactRadius: 134,
   },
   {
     id: "blocks",
     title: "Жилые блоки Б1–Б2",
-    subtitle: "Обесточенная окраина",
+    subtitle: "Удалённое ответвление",
     x: 1365,
     y: 255,
     w: 184,
     h: 122,
     station: "dp",
-    interactRadius: 136,
   },
   {
     id: "depot",
-    title: "Склад и штаб",
-    subtitle: "План ремонта и ресурсы",
+    title: "Штаб развития",
+    subtitle: "Уравнение Беллмана · 04",
     x: 1295,
     y: 915,
     w: 174,
     h: 116,
     station: "dp",
-    interactRadius: 132,
   },
 ];
 
 export const SWITCH_POLES: readonly SwitchPole[] = [
-  { id: "residential", label: "Рубильник: Жилой квартал", x: 815, y: 410, interactRadius: 72 },
-  { id: "pump", label: "Рубильник: Водонасосная", x: 1020, y: 585, interactRadius: 72 },
-  { id: "workshop", label: "Рубильник: Мастерская", x: 785, y: 760, interactRadius: 72 },
-  { id: "branch", label: "Опора: Ответвление Б1–Б2", x: 1175, y: 255, interactRadius: 76 },
+  { id: "residential", label: "Рубильник: Жилой квартал", x: 815, y: 410 },
+  { id: "pump", label: "Рубильник: Водонасосная", x: 1020, y: 585 },
+  { id: "workshop", label: "Рубильник: Цех", x: 785, y: 760 },
+  { id: "branch", label: "Опора: Ответвление Б1–Б2", x: 1175, y: 255 },
+];
+
+export const BUILD_SLOTS: readonly BuildSlot[] = [
+  {
+    id: "repair",
+    title: "Площадка опоры Б1–Б2",
+    shortLabel: "Опора Б1–Б2",
+    x: 1275,
+    y: 458,
+    w: 132,
+    h: 66,
+    cablePoints: [
+      { x: 1275, y: 425 },
+      { x: 1275, y: 315 },
+      { x: 1175, y: 315 },
+      { x: 1175, y: 255 },
+    ],
+    npcVisitPoint: { x: 1175, y: 375 },
+  },
+  {
+    id: "inverter",
+    title: "Солнечная площадка",
+    shortLabel: "Инвертор +0,5",
+    x: 255,
+    y: 458,
+    w: 132,
+    h: 66,
+    cablePoints: [
+      { x: 255, y: 491 },
+      { x: 255, y: 519 },
+    ],
+    npcVisitPoint: { x: 255, y: 375 },
+  },
+  {
+    id: "battery",
+    title: "Площадка энергоузла",
+    shortLabel: "Батарея +1,0",
+    x: 285,
+    y: 778,
+    w: 132,
+    h: 66,
+    cablePoints: [
+      { x: 285, y: 811 },
+      { x: 285, y: 836 },
+    ],
+    npcVisitPoint: { x: 485, y: 780 },
+  },
 ];
 
 export const CABLE_PATHS: readonly {

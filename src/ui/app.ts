@@ -43,10 +43,9 @@ export function renderHud(session: GameSession, screen: Screen, world: WorldStat
 
   const activityNames: Record<string, string> = {
     working: "Работает на участке",
-    eating: "Ест в столовой",
-    hauling: "Носит материалы",
-    resting: "Отдыхает дома",
-    freezing: "Мёрзнет без света",
+    resting: "Отдыхает в посёлке",
+    hauling: "Переносит материалы",
+    chilling: "Ждёт подключения света",
   };
 
   return `
@@ -112,8 +111,7 @@ export function renderHud(session: GameSession, screen: Screen, world: WorldStat
               <div class="villager-bars">
                 <span><b>Работа:</b> ${safe(selectedNpc.jobTitle)}</span>
                 <span><b>Занятие:</b> ${activityNames[selectedNpc.activity] ?? selectedNpc.activity}</span>
-                <span><b>Сытость (Еда):</b> ${Math.round(selectedNpc.hunger)}%</span>
-                <span><b>Счастье:</b> ${selectedNpc.happiness}%</span>
+                <span><b>Настроение:</b> ${selectedNpc.happiness}%</span>
                 <span style="color:#e5cfa0;margin-top:4px;font-family:inherit;font-style:italic;">«${safe(selectedNpc.rumor)}»</span>
               </div>
             </div>`
@@ -167,7 +165,7 @@ function renderMissionBriefing(session: GameSession): string {
   `;
 }
 
-function renderResultOverlay(session: GameSession, world: WorldState): string {
+export function renderResultOverlay(session: GameSession, world: WorldState): string {
   const { state, history, learning } = session;
   const status = getMissionStatus(state);
 
@@ -227,13 +225,19 @@ function renderResultOverlay(session: GameSession, world: WorldState): string {
           </div>
 
           <div class="subcard">
-            <div class="subcard-head"><strong>Хроника смен</strong><span>Причина и следствие</span></div>
+            <div class="subcard-head"><strong>Что изменилось после ваших решений · Хроника смен</strong><span>Связь 01 → 02 → 03 → 04</span></div>
             ${history
               .map(
                 (entry) => `
               <div class="history-block">
-                <strong>Смена ${entry.shiftNumber}</strong>
-                <ul class="compact-list">${entry.result.causalNotes.map((n) => `<li>${safe(n)}</li>`).join("")}</ul>
+                <strong>Смена ${entry.shiftNumber} (устойчивость +${entry.result.resilienceGained}, комфорт ${entry.result.comfortBefore} → ${entry.result.comfortAfter})</strong>
+                <div class="causal-grid">
+                  <div><span class="causal-tag">01 Дизель и бюджет</span><span>${safe(entry.result.causalNotes[0] ?? "")} ${safe(entry.result.causalNotes[1] ?? "")}</span></div>
+                  <div><span class="causal-tag">02 Сеть → Вода и Цех</span><span>${safe(entry.result.causalNotes[2] ?? "")}</span></div>
+                  <div><span class="causal-tag">03 Цех (Симплекс)</span><span>${safe(entry.result.causalNotes[3] ?? "")}</span></div>
+                  <div><span class="causal-tag">04 Штаб (Беллман)</span><span>${safe(entry.result.causalNotes[4] ?? "")}</span></div>
+                </div>
+                ${entry.diffs.length > 0 ? `<ul class="compact-list">${entry.diffs.slice(4).map((d) => `<li>${safe(d)}</li>`).join("")}</ul>` : ""}
               </div>`,
               )
               .join("")}

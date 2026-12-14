@@ -1,38 +1,72 @@
 import "./styles.css";
 import {
   playEngineProbeSound,
+  playSparkSound,
   playSuccessSound,
   playSwitchSound,
-  setMusicIntense,
   setMusicMode,
   startSoundtrack,
   toggleAudioMute,
 } from "./audio/sfx.ts";
-import type { LineSwitchId, RecoveryAction } from "./domain/types.ts";
-import { solveGridDpToEnd } from "./algorithms/index.ts";
 import {
-  canAffordUpgrade,
-  createLiveGame,
-  finishShiftAndApplyUpgrade,
-  getLiveAllocation,
-  probeLiveDiesel,
-  startLiveCraft,
-  toggleLiveSwitch,
-  type BatteryMode,
-  type CraftFocus,
-  type LiveGame,
-} from "./game/engine.ts";
-import { getFuneralStage, renderLiveHud, renderLiveOverlay, type LiveModal } from "./ui/liveHud.ts";
+  applyLagrangeWheel,
+  applySuboptimalDiesel,
+  chooseNightWorkOrder,
+  clearShiftPreview,
+  collectShiftDecisions,
+  commitCurrentShift,
+  confirmDpSetup,
+  confirmSimplexSetup,
+  createGameSession,
+  previewCurrentShift,
+  probeDieselThrottle,
+  requestStationHint,
+  resetCurrentStation,
+  selectDieselPointDraft,
+  selectRecoveryAction,
+  selectSimplexCellDraft,
+  setActiveStation,
+  setBatteryDelta,
+  setDraftLambda,
+  setLagrangeAllocationDirect,
+  startWorkshopCraft,
+  stepWorkshopBottleneck,
+  submitDieselParameters,
+  submitDieselSample,
+  submitDpRow,
+  submitLagrangeStep,
+  submitProductionPlan,
+  submitSimplexPivot,
+  toggleLineSwitch,
+  type GameSession,
+  type StationId,
+} from "./app/session.ts";
+import { MISSION_CONFIG } from "./domain/mission.ts";
+import { getDieselInterval, getEnergyCaps, getMissionStatus } from "./domain/model.ts";
+import type { LineSwitchId, RecoveryAction, UpgradeId } from "./domain/types.ts";
+import type { LearningFeedback } from "./learning/index.ts";
+import { dieselCost } from "./algorithms/index.ts";
+import {
+  renderDispatcherHud,
+  renderDispatcherOverlay,
+  type DispatcherScreen,
+  type TimeSpeed,
+} from "./ui/liveHud.ts";
+import type { ModalMode, StationUiMode } from "./ui/stations.ts";
 import { renderWorldCanvas } from "./world/renderer.ts";
 import {
   addFloatingCallout,
   createWorldState,
-  performSwordSlash,
-  triggerExplosionAt,
+  focusCameraOnPoint,
+  panCameraBy,
+  screenToWorld,
+  setOverviewCamera,
   updateLiveWorld,
+  zoomCameraAt,
 } from "./world/simulation.ts";
 import { VIEW_HEIGHT, VIEW_WIDTH, type InputState } from "./world/types.ts";
-import { BUILDING_ZONES, SWITCH_POLES } from "./world/villageLayout.ts";
+import { BUILD_SLOTS, BUILDING_ZONES, SWITCH_POLES } from "./world/villageLayout.ts";
+import { buildWorldSnapshot } from "./world/worldHooks.ts";
 
 const root = document.querySelector<HTMLElement>("#app");
 if (!root) throw new Error("Не найден корневой элемент #app.");
@@ -45,26 +79,66 @@ root.innerHTML = `
   </div>
 `;
 
-const viewportEl = document.querySelector<HTMLElement>(".game-viewport")!;
 const canvas = document.querySelector<HTMLCanvasElement>("#village-canvas")!;
 const ctx = canvas.getContext("2d")!;
 const hudLayer = document.querySelector<HTMLElement>("#hud-layer")!;
 const overlayLayer = document.querySelector<HTMLElement>("#overlay-layer")!;
 
-let game: LiveGame = createLiveGame();
+let session: GameSession = createGameSession();
 let world = createWorldState();
-let activeModal: LiveModal = null;
+let screen: DispatcherScreen = "start";
+let activeModal: ModalMode = null;
+let timeSpeed: TimeSpeed = 1;
+let tasksExpanded = true;
+let craftAnimProgress = 0;
+let placingUpgrade: UpgradeId | null = null;
+let placedUpgrade: UpgradeId | null = null;
+
+let stationFeedbacks: Partial<Record<StationId, LearningFeedback>> = {};
+
+const stationModes: Record<StationId, StationUiMode> = {
+  diesel: "interactive",
+  lagrange: "interactive",
+  simplex: "interactive",
+  dp: "interactive",
+};
+
 const input: InputState = { keys: new Set<string>() };
 
-function renderUi(): void {
-  viewportEl.classList.toggle("is-bw-fading", game.phase === "funeral_fade");
-  viewportEl.classList.toggle("is-bw-cutscene", game.phase === "funeral");
-  hudLayer.innerHTML = renderLiveHud(game, world);
-  overlayLayer.innerHTML = renderLiveOverlay(game, activeModal, world);
+function getCraftProgress(): number | null {
+  return session.productionPlan !== null ? craftAnimProgress : null;
 }
 
-function openModal(kind: LiveModal): void {
-  activeModal = kind;
+function syncStationFeedback(station: StationId = session.activeStation): void {
+  stationFeedbacks[station] = session.lastFeedback;
+}
+
+function renderUi(): void {
+  const snapshot = buildWorldSnapshot(session, getCraftProgress(), placingUpgrade, placedUpgrade);
+  hudLayer.innerHTML = renderDispatcherHud(session, world, snapshot, screen, timeSpeed, tasksExpanded);
+  overlayLayer.innerHTML = renderDispatcherOverlay(
+    session,
+    world,
+    screen,
+    activeModal,
+    stationModes,
+    stationFeedbacks,
+    placedUpgrade,
+  );
+}
+
+function openStation(station: StationId): void {
+  session = setActiveStation(session, station);
+  activeModal = station;
+  input.keys.clear();
+  renderUi();
+}
+
+function openPreview(): void {
+  if (collectShiftDecisions(session) !== null && !session.shiftPreview) {
+    session = previewCurrentShift(session);
+  }
+  activeModal = "preview";
   input.keys.clear();
   renderUi();
 }
@@ -76,53 +150,14 @@ function closeModal(): void {
 }
 
 function handleSwitchToggle(id: LineSwitchId): void {
-  if (id === "branch" && game.state.assets.branchDamaged) {
-    // Can physically repair right at the pole if holding cable or enough crafted in stock!
-    if (world.player.carrying === "cable" || (game.liveCable >= 1 && game.liveParts >= 0.5)) {
-      if (world.player.carrying === "cable") {
-        world.player.carrying = "none";
-      }
-      game.liveCable = Math.max(0, game.liveCable - 1);
-      game.liveParts = Math.max(0, game.liveParts - 0.5);
-      game.state.assets.branchDamaged = false;
-      game.switches.branch = true;
-      game.state.resilienceScore += 4;
-      playSuccessSound();
-      triggerExplosionAt(world, 1175, 255, "spark", "🔧 ЛИНИЯ ПОЧИНЕНА И ВКЛЮЧЕНА!");
-      addFloatingCallout(world, 1365, 200, "💡 В домах Б1–Б2 зажёгся свет!", "#d6ecc8");
-      for (const npc of world.npcs) {
-        if (npc.role === "resident") {
-          npc.bubbleText = "Ура, свет вернулся!";
-          npc.bubbleTimer = 4;
-        }
-      }
-      renderUi();
-      return;
-    }
-    triggerExplosionAt(world, 1175, 255, "spark", "⚡ ОБРЫВ! Нужен кабель (1) и запч. (0,5)");
-    renderUi();
-    return;
+  const prevDamaged = session.state.assets.branchDamaged;
+  session = toggleLineSwitch(session, id);
+  if (id === "branch" && prevDamaged) {
+    playSparkSound();
+    addFloatingCallout(world, 1175, 215, "Обрыв Б1–Б2: восстановите через Штаб развития", "#ffcabf");
+  } else {
+    playSwitchSound(session.switches[id]);
   }
-
-  const res = toggleLiveSwitch(game, id);
-  if (res.ok) {
-    playSwitchSound(game.switches[id]);
-  }
-  renderUi();
-}
-
-function feedCanteen(): void {
-  world.canteenFedShift = true;
-  world.player.hp = Math.min(world.player.maxHp, world.player.hp + 35);
-  for (const npc of world.npcs) {
-    if (!npc.alive) continue;
-    npc.hunger = 100;
-    npc.hp = Math.min(npc.maxHp, npc.hp + 30);
-    npc.bubbleText = "Вкусный горячий ужин!";
-    npc.bubbleTimer = 3.2;
-  }
-  playSuccessSound();
-  addFloatingCallout(world, 665, 205, "+ Сытость 100%, +35 HP и счастье!", "#d6ecc8");
   renderUi();
 }
 
@@ -131,110 +166,119 @@ function ensureSoundtrack(): void {
   if (!soundtrackBooted) {
     soundtrackBooted = true;
     startSoundtrack();
-    if (game.phase === "start") {
+    if (screen === "start") {
       setMusicMode("none");
     }
   }
 }
 
-function extinguishHazard(): void {
-  const h = world.hazard;
-  if (!h) return;
-  addFloatingCallout(world, h.x, h.y - 24, "✓ Авария потушена!", "#d6ecc8");
-  world.hazard = null;
-  playSuccessSound();
-  for (let i = 0; i < 16; i += 1) {
-    world.particles.push({
-      x: h.x + (Math.random() - 0.5) * 24,
-      y: h.y,
-      vx: (Math.random() - 0.5) * 35,
-      vy: -25 - Math.random() * 20,
-      life: 0,
-      maxLife: 0.7,
-      size: 5,
-      color: "rgba(235, 232, 224, 0.55)",
-      kind: "steam",
-    });
-  }
-  renderUi();
+function canvasToScreenCoords(clientX: number, clientY: number): { sx: number; sy: number } {
+  const rect = canvas.getBoundingClientRect();
+  const scale = Math.min(rect.width / VIEW_WIDTH, rect.height / VIEW_HEIGHT);
+  const drawW = VIEW_WIDTH * scale;
+  const drawH = VIEW_HEIGHT * scale;
+  const offsetX = (rect.width - drawW) / 2;
+  const offsetY = (rect.height - drawH) / 2;
+  return {
+    sx: ((clientX - rect.left - offsetX) / drawW) * VIEW_WIDTH,
+    sy: ((clientY - rect.top - offsetY) / drawH) * VIEW_HEIGHT,
+  };
 }
 
-function interactNearest(): void {
-  if (game.phase !== "playing" || activeModal !== null) return;
-  const t = world.nearestTarget;
-  if (!t) return;
-
-  if (t.kind === "hazard") {
-    extinguishHazard();
-    return;
-  }
-  if (t.kind === "switch") {
-    handleSwitchToggle(t.pole.id);
-    return;
-  }
-  if (t.kind === "npc") {
-    world.selectedNpcId = t.npc.id;
-    t.npc.bubbleText = t.npc.rumor;
-    t.npc.bubbleTimer = 4.5;
-    renderUi();
-    return;
-  }
-
-  // Building interaction
-  const id = t.zone.id;
-  if (id === "canteen") {
-    feedCanteen();
-  } else if (id === "diesel" || id === "solar" || id === "battery") {
-    openModal("diesel");
-  } else if (id === "substation" || id === "residential" || id === "pump" || id === "blocks") {
-    openModal("substation");
-  } else if (id === "workshop") {
-    openModal("workshop");
-  } else if (id === "depot") {
+function updateHoverState(wx: number, wy: number): void {
+  let slotId: UpgradeId | null = null;
+  for (const slot of BUILD_SLOTS) {
     if (
-      world.player.carrying === "none" &&
-      game.state.assets.branchDamaged &&
-      game.liveCable >= 1 &&
-      game.liveParts >= 0.5
+      wx >= slot.x - slot.w / 2 &&
+      wx <= slot.x + slot.w / 2 &&
+      wy >= slot.y - slot.h / 2 &&
+      wy <= slot.y + slot.h / 2
     ) {
-      world.player.carrying = "cable";
-      playSuccessSound();
-      addFloatingCallout(world, t.zone.x, t.zone.y - 38, "Взят кабель! Неси к опоре Б1–Б2!", "#fae0aa");
-      renderUi();
-    } else {
-      openModal("depot");
+      slotId = slot.id;
+      break;
     }
   }
-}
 
-canvas.addEventListener("click", (event: MouseEvent) => {
-  ensureSoundtrack();
-  if (game.phase !== "playing" || activeModal !== null || world.player.hp <= 0) return;
-  const rect = canvas.getBoundingClientRect();
-  const wx = ((event.clientX - rect.left) / rect.width) * VIEW_WIDTH + world.camera.x;
-  const wy = ((event.clientY - rect.top) / rect.height) * VIEW_HEIGHT + world.camera.y;
-
-  if (world.player.hasSword && world.bugs.length > 0) {
-    for (const bug of world.bugs) {
-      if (Math.hypot(wx - bug.x, wy - bug.y) <= 44) {
-        world.player.facing = Math.atan2(bug.y - world.player.y, bug.x - world.player.x);
-        if (Math.hypot(bug.x - world.player.x, bug.y - world.player.y) <= 116) {
-          performSwordSlash(world);
-        } else {
-          world.player.target = { x: bug.x, y: bug.y };
-        }
-        renderUi();
-        return;
+  let poleId: LineSwitchId | null = null;
+  if (!slotId) {
+    for (const pole of SWITCH_POLES) {
+      if (Math.hypot(wx - pole.x, wy - pole.y) <= 24) {
+        poleId = pole.id;
+        break;
       }
     }
   }
 
-  if (world.hazard && Math.hypot(wx - world.hazard.x, wy - world.hazard.y) <= 48) {
-    if (Math.hypot(world.player.x - world.hazard.x, world.player.y - world.hazard.y) <= 125) {
-      extinguishHazard();
-    } else {
-      world.player.target = { x: world.hazard.x, y: world.hazard.y };
+  let zoneId: string | null = null;
+  if (!slotId && !poleId) {
+    for (const zone of BUILDING_ZONES) {
+      if (
+        zone.station !== null &&
+        wx >= zone.x - zone.w / 2 &&
+        wx <= zone.x + zone.w / 2 &&
+        wy >= zone.y - zone.h / 2 &&
+        wy <= zone.y + zone.h / 2
+      ) {
+        zoneId = zone.id;
+        break;
+      }
     }
+  }
+
+  world.hoveredSlotId = slotId;
+  world.hoveredPoleId = poleId;
+  world.hoveredZoneId = zoneId;
+  const overNpc = world.npcs.some((npc) => Math.hypot(wx - npc.x, wy - npc.y) <= 26);
+  canvas.style.cursor = slotId || poleId || zoneId || overNpc ? "pointer" : "grab";
+}
+
+function handleMapClick(wx: number, wy: number): void {
+  if (screen !== "playing" || activeModal !== null) return;
+
+  for (const slot of BUILD_SLOTS) {
+    if (
+      wx >= slot.x - slot.w / 2 &&
+      wx <= slot.x + slot.w / 2 &&
+      wy >= slot.y - slot.h / 2 &&
+      wy <= slot.y + slot.h / 2
+    ) {
+      if (placingUpgrade !== null) {
+        if (slot.id === placingUpgrade) {
+          placedUpgrade = placingUpgrade;
+          placingUpgrade = null;
+          playSuccessSound();
+          addFloatingCallout(
+            world,
+            slot.x,
+            slot.y - 36,
+            `✓ Построено: ${slot.shortLabel} (Смена ${session.state.completedShifts + 2})`,
+            "#d6ecc8",
+          );
+          renderUi();
+        } else {
+          playSparkSound();
+          addFloatingCallout(
+            world,
+            slot.x,
+            slot.y - 28,
+            `Эта площадка для «${slot.shortLabel}» — выберите подсвеченный слот`,
+            "#ffcabf",
+          );
+        }
+        return;
+      }
+      openStation("dp");
+      return;
+    }
+  }
+
+  if (placingUpgrade === "repair" && Math.hypot(wx - 1175, wy - 220) <= 64) {
+    const repairSlot = BUILD_SLOTS.find((s) => s.id === "repair")!;
+    placedUpgrade = "repair";
+    placingUpgrade = null;
+    playSuccessSound();
+    addFloatingCallout(world, repairSlot.x, repairSlot.y - 36, "✓ Опора Б1–Б2 установлена!", "#d6ecc8");
+    renderUi();
     return;
   }
 
@@ -251,36 +295,112 @@ canvas.addEventListener("click", (event: MouseEvent) => {
   }
 
   for (const pole of SWITCH_POLES) {
-    if (Math.hypot(wx - pole.x, wy - pole.y) <= 28) {
-      if (Math.hypot(world.player.x - pole.x, world.player.y - pole.y) <= pole.interactRadius + 45) {
-        handleSwitchToggle(pole.id);
-      } else {
-        world.player.target = { x: pole.x, y: pole.y };
-      }
+    if (Math.hypot(wx - pole.x, wy - pole.y) <= 26) {
+      handleSwitchToggle(pole.id);
       return;
     }
   }
 
   for (const zone of BUILDING_ZONES) {
     if (
+      zone.station !== null &&
       wx >= zone.x - zone.w / 2 &&
       wx <= zone.x + zone.w / 2 &&
       wy >= zone.y - zone.h / 2 &&
       wy <= zone.y + zone.h / 2
     ) {
-      if (zone.id === "canteen") feedCanteen();
-      else if (zone.id === "diesel" || zone.id === "solar" || zone.id === "battery") openModal("diesel");
-      else if (zone.id === "workshop") openModal("workshop");
-      else if (zone.id === "depot" || zone.id === "blocks") openModal("depot");
-      else openModal("substation");
+      openStation(zone.station);
       return;
     }
   }
 
-  world.selectedNpcId = null;
-  world.player.target = { x: wx, y: wy };
-  renderUi();
+  if (world.selectedNpcId !== null) {
+    world.selectedNpcId = null;
+    renderUi();
+  }
+}
+
+let isDraggingMap = false;
+let dragMoved = false;
+let dragLastClientX = 0;
+let dragLastClientY = 0;
+let dragStartClientX = 0;
+let dragStartClientY = 0;
+
+canvas.addEventListener("pointerdown", (event: PointerEvent) => {
+  ensureSoundtrack();
+  if (event.button !== 0 || screen !== "playing" || activeModal !== null) return;
+  isDraggingMap = true;
+  dragMoved = false;
+  dragStartClientX = event.clientX;
+  dragStartClientY = event.clientY;
+  dragLastClientX = event.clientX;
+  dragLastClientY = event.clientY;
+  canvas.setPointerCapture(event.pointerId);
 });
+
+canvas.addEventListener("pointermove", (event: PointerEvent) => {
+  if (screen !== "playing" || activeModal !== null) return;
+
+  if (isDraggingMap) {
+    const rect = canvas.getBoundingClientRect();
+    const scale = Math.min(rect.width / VIEW_WIDTH, rect.height / VIEW_HEIGHT);
+    const dxScreen = (event.clientX - dragLastClientX) / scale;
+    const dyScreen = (event.clientY - dragLastClientY) / scale;
+    dragLastClientX = event.clientX;
+    dragLastClientY = event.clientY;
+
+    if (Math.hypot(event.clientX - dragStartClientX, event.clientY - dragStartClientY) > 6) {
+      dragMoved = true;
+    }
+
+    if (dragMoved) {
+      panCameraBy(world, -dxScreen, -dyScreen);
+      canvas.style.cursor = "grabbing";
+    }
+    return;
+  }
+
+  const { sx, sy } = canvasToScreenCoords(event.clientX, event.clientY);
+  const { x: wx, y: wy } = screenToWorld(world, sx, sy);
+  updateHoverState(wx, wy);
+});
+
+canvas.addEventListener("pointerup", (event: PointerEvent) => {
+  if (!isDraggingMap) return;
+  isDraggingMap = false;
+  if (canvas.hasPointerCapture(event.pointerId)) {
+    canvas.releasePointerCapture(event.pointerId);
+  }
+  const { sx, sy } = canvasToScreenCoords(event.clientX, event.clientY);
+  const { x: wx, y: wy } = screenToWorld(world, sx, sy);
+  updateHoverState(wx, wy);
+
+  if (!dragMoved) {
+    handleMapClick(wx, wy);
+  }
+});
+
+canvas.addEventListener("pointercancel", () => {
+  isDraggingMap = false;
+  dragMoved = false;
+});
+
+canvas.addEventListener(
+  "wheel",
+  (event: WheelEvent) => {
+    if (screen !== "playing" || activeModal !== null) return;
+    event.preventDefault();
+    const { sx, sy } = canvasToScreenCoords(event.clientX, event.clientY);
+    const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+    const wasOverview = world.camera.overview;
+    zoomCameraAt(world, sx, sy, factor);
+    if (wasOverview !== world.camera.overview) {
+      renderUi();
+    }
+  },
+  { passive: false },
+);
 
 window.addEventListener("keydown", (event: KeyboardEvent) => {
   ensureSoundtrack();
@@ -293,30 +413,6 @@ window.addEventListener("keydown", (event: KeyboardEvent) => {
     return;
   }
 
-  if (
-    (event.code === "Space" || event.code === "KeyF") &&
-    game.phase === "playing" &&
-    activeModal === null &&
-    world.player.hp > 0
-  ) {
-    event.preventDefault();
-    world.player.target = null;
-    performSwordSlash(world);
-    renderUi();
-    return;
-  }
-
-  if (
-    (event.code === "KeyE" || event.key === "e" || event.key === "е" || event.key === "у") &&
-    game.phase === "playing" &&
-    activeModal === null &&
-    world.player.hp > 0
-  ) {
-    event.preventDefault();
-    interactNearest();
-    return;
-  }
-
   input.keys.add(event.code);
 });
 
@@ -326,27 +422,109 @@ window.addEventListener("keyup", (event: KeyboardEvent) => {
 
 window.addEventListener("blur", () => {
   input.keys.clear();
+  isDraggingMap = false;
 });
+
+function updateLiveLagrangeSliderReadout(): void {
+  const lam = session.draftLambda;
+  const caps = getEnergyCaps(session.switches);
+  const res = caps.residential > 0 ? Math.min(caps.residential, Math.max(0, 5 / lam - 1)) : 0;
+  const pump = caps.pump > 0 ? Math.min(caps.pump, Math.max(0, 4 / lam - 1)) : 0;
+  const work = caps.workshop > 0 ? Math.min(caps.workshop, Math.max(0, 3 / lam - 1)) : 0;
+  const sum = res + pump + work;
+  const utilityVal = 5 * Math.log1p(res) + 4 * Math.log1p(pump) + 3 * Math.log1p(work);
+  const budget =
+    MISSION_CONFIG.diesel.baseEnergy +
+    MISSION_CONFIG.diesel.energyPerLoad *
+      (session.dieselSuboptimalLoad ?? session.dieselSession.best?.x ?? getDieselInterval(session.state).minimum) +
+    (getMissionStatus(session.state).kind === "ongoing"
+      ? (session.state.completedShifts === 0 ? 1.5 : 0.5) + (session.state.assets.inverterUpgraded ? 0.5 : 0)
+      : 0) -
+    session.batteryDelta;
+  const targetE = Math.min(Math.max(0, budget), caps.residential + caps.pump + caps.workshop);
+  const diff = sum - targetE;
+
+  const lamEl = overlayLayer.querySelector<HTMLElement>("[data-lam-val]");
+  const balEl = overlayLayer.querySelector<HTMLElement>("[data-lam-balance]");
+  const resEl = overlayLayer.querySelector<HTMLElement>("[data-lam-res]");
+  const pumpEl = overlayLayer.querySelector<HTMLElement>("[data-lam-pump]");
+  const workEl = overlayLayer.querySelector<HTMLElement>("[data-lam-work]");
+  if (lamEl) lamEl.textContent = lam.toFixed(2);
+  if (balEl) {
+    balEl.textContent = `Σe = ${sum.toFixed(2)} / ${targetE.toFixed(2)} (${diff > 0 ? "+" : ""}${diff.toFixed(2)}) · U = ${utilityVal.toFixed(2)}`;
+    balEl.className = sum > budget + 0.005 ? "text-danger" : Math.abs(diff) <= 0.12 ? "text-ok" : "text-warn";
+  }
+  if (resEl) resEl.textContent = `${res.toFixed(2)} / ${caps.residential}`;
+  if (pumpEl) pumpEl.textContent = `${pump.toFixed(2)} / ${caps.pump}`;
+  if (workEl) workEl.textContent = `${work.toFixed(2)} / ${caps.workshop}`;
+}
 
 root.addEventListener("input", (event: Event) => {
   const target = event.target;
   if (!(target instanceof HTMLInputElement)) return;
 
-  if (target.matches("[data-live-rpm]")) {
+  if (target.matches("[data-rpm-slider]")) {
     const x = Number(target.value);
-    const { wear } = probeLiveDiesel(game, x);
-    playEngineProbeSound(wear);
-    renderUi();
-    root.querySelector<HTMLInputElement>("[data-live-rpm]")?.focus();
+    session = selectDieselPointDraft(session, x);
+    const valEl = overlayLayer.querySelector<HTMLElement>("[data-rpm-val]");
+    const pwrEl = overlayLayer.querySelector<HTMLElement>("[data-rpm-pwr]");
+    const fuelEl = overlayLayer.querySelector<HTMLElement>("[data-rpm-fuel]");
+    if (valEl) valEl.textContent = x.toFixed(2);
+    if (pwrEl) pwrEl.textContent = (2 + 8 * x).toFixed(2);
+    if (fuelEl) fuelEl.textContent = (0.2 + 0.8 * x).toFixed(2);
     return;
   }
 
-  if (target.matches("[data-live-lam]")) {
-    game.pressureLambda = Math.max(0.45, Math.min(2.8, Number(target.value)));
-    game.manualBypass = null;
-    renderUi();
-    root.querySelector<HTMLInputElement>("[data-live-lam]")?.focus();
+  if (target.matches("[data-lambda-slider]")) {
+    session = setDraftLambda(session, Number(target.value));
+    updateLiveLagrangeSliderReadout();
   }
+});
+
+root.addEventListener("submit", (event: SubmitEvent) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  const kind = form.dataset.stationForm;
+  if (!kind) return;
+  event.preventDefault();
+
+  const fd = new FormData(form);
+  if (kind === "diesel-params") {
+    session = submitDieselParameters(
+      session,
+      String(fd.get("lower") ?? ""),
+      String(fd.get("upper") ?? ""),
+      String(fd.get("lipschitz") ?? ""),
+      String(fd.get("epsilon") ?? ""),
+    );
+  } else if (kind === "diesel-sample") {
+    session = submitDieselSample(session, String(fd.get("x") ?? ""), String(fd.get("value") ?? ""));
+  } else if (kind === "diesel-suboptimal") {
+    session = applySuboptimalDiesel(session, String(fd.get("x") ?? ""));
+  } else if (kind === "lagrange-direct") {
+    session = setLagrangeAllocationDirect(session, {
+      residential: Number(String(fd.get("residential") ?? "0").replace(",", ".")),
+      pump: Number(String(fd.get("pump") ?? "0").replace(",", ".")),
+      workshop: Number(String(fd.get("workshop") ?? "0").replace(",", ".")),
+    });
+  } else if (kind === "lagrange-step") {
+    session = submitLagrangeStep(session, fd);
+  } else if (kind === "simplex-setup") {
+    session = confirmSimplexSetup(session, fd);
+  } else if (kind === "simplex-pivot") {
+    session = submitSimplexPivot(session, fd);
+  } else if (kind === "simplex-direct") {
+    session = submitProductionPlan(session, fd);
+  } else if (kind === "dp-setup") {
+    session = confirmDpSetup(session, fd);
+  } else if (kind === "dp-row") {
+    session = submitDpRow(session, fd);
+  }
+
+  if (session.lastFeedback.kind === "accepted") playSuccessSound();
+  else if (session.lastFeedback.kind === "incorrect-step") playSparkSound();
+  syncStationFeedback();
+  renderUi();
 });
 
 let backdropPointerDown = false;
@@ -373,6 +551,26 @@ root.addEventListener("click", (event: MouseEvent) => {
     return;
   }
 
+  const speedAttr = event.target.closest<HTMLElement>("[data-time-speed]")?.dataset.timeSpeed;
+  if (speedAttr !== undefined) {
+    timeSpeed = Number(speedAttr) as TimeSpeed;
+    playSwitchSound(timeSpeed !== 0);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-toggle-tasks]")) {
+    tasksExpanded = !tasksExpanded;
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-toggle-overview]")) {
+    setOverviewCamera(world, !world.camera.overview);
+    renderUi();
+    return;
+  }
+
   if (event.target.closest("[data-toggle-mute]")) {
     toggleAudioMute();
     renderUi();
@@ -381,213 +579,292 @@ root.addEventListener("click", (event: MouseEvent) => {
 
   if (event.target.closest("[data-start-game]")) {
     ensureSoundtrack();
-    game.phase = "playing";
+    screen = "playing";
     setMusicMode("calm");
-    renderUi();
-    return;
-  }
-
-  if (event.target.closest("[data-next-cutscene]")) {
-    ensureSoundtrack();
-    game.phase = "next_chapter";
-    setMusicMode("calm");
-    renderUi();
-    return;
-  }
-
-  if (event.target.closest("[data-start-fresh-shift]")) {
-    ensureSoundtrack();
-    game = createLiveGame();
-    world = createWorldState();
-    game.phase = "playing";
-    activeModal = null;
-    setMusicMode("calm");
-    renderUi();
-    return;
-  }
-
-  if (event.target.closest("[data-go-funeral]")) {
-    ensureSoundtrack();
-    game.phase = "funeral";
-    setMusicMode("funeral");
-    renderUi();
-    return;
-  }
-
-  if (event.target.closest("[data-skip-funeral]")) {
-    world.funeralTimer = 30.5;
-    lastFuneralStage = 4;
     renderUi();
     return;
   }
 
   if (event.target.closest("[data-restart-game]")) {
-    game = createLiveGame();
+    session = createGameSession();
     world = createWorldState();
+    stationFeedbacks = {};
+    placingUpgrade = null;
+    placedUpgrade = null;
     activeModal = null;
-    setMusicMode("none");
+    screen = "playing";
+    timeSpeed = 1;
+    craftAnimProgress = 0;
+    setMusicMode("calm");
     renderUi();
     return;
   }
 
-  if (event.target.closest("[data-finish-shift]")) {
+  const startPlacement = event.target.closest<HTMLElement>("[data-start-placement]")?.dataset.startPlacement;
+  if (startPlacement) {
+    const upg = startPlacement as UpgradeId;
+    placingUpgrade = upg;
     activeModal = null;
-    if (game.state.completedShifts === 0) {
-      game.dpForecast = solveGridDpToEnd({ ...game.state, cable: game.liveCable, parts: game.liveParts });
-      if (!game.state.assets.branchDamaged) {
-        game.selectedNightOrder = canAffordUpgrade(game, "inverter") ? "inverter" : null;
-      } else {
-        game.selectedNightOrder = canAffordUpgrade(game, "repair") ? "repair" : null;
+    const slot = BUILD_SLOTS.find((s) => s.id === upg);
+    if (slot) {
+      focusCameraOnPoint(world, slot.x, slot.y);
+      addFloatingCallout(world, slot.x, slot.y - 42, `📍 Кликните сюда: ${slot.shortLabel}`, "#ffe39c");
+    }
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-cancel-placement]")) {
+    placingUpgrade = null;
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-open-report]")) {
+    activeModal = null;
+    screen = "result";
+    renderUi();
+    return;
+  }
+
+  const screenTarget = event.target.closest<HTMLElement>("[data-screen]")?.dataset.screen;
+  if (screenTarget === "shift") {
+    screen = "playing";
+    activeModal = null;
+    renderUi();
+    return;
+  }
+
+  const stationId = event.target.closest<HTMLElement>("[data-open-station]")?.dataset.openStation;
+  if (stationId) {
+    openStation(stationId as StationId);
+    return;
+  }
+
+  if (event.target.closest("[data-open-preview]")) {
+    openPreview();
+    return;
+  }
+
+  const modeAttr = event.target.closest<HTMLElement>("[data-station-mode]")?.dataset.stationMode;
+  if (modeAttr) {
+    const [st, mode] = modeAttr.split(":") as [StationId, StationUiMode];
+    stationModes[st] = mode;
+    renderUi();
+    return;
+  }
+
+  const gameAction = event.target.closest<HTMLElement>("[data-game-action]")?.dataset.gameAction;
+  if (gameAction) {
+    if (gameAction === "hint") {
+      session = requestStationHint(session);
+      syncStationFeedback();
+    } else if (gameAction === "reset-station") {
+      session = resetCurrentStation(session);
+      if (session.activeStation === "dp") {
+        placingUpgrade = null;
+        placedUpgrade = null;
       }
-      game.phase = "intermission";
-    } else {
-      finishShiftAndApplyUpgrade(game, game.selectedNightOrder);
-      if (game.phase === "lost") {
-        triggerExplosionAt(world, 645, 575, "blast", "💥 АВАРИЯ СЕТИ!");
-      } else if (game.phase === "won") {
-        setMusicIntense(false);
+      syncStationFeedback();
+    } else if (gameAction === "preview-shift") {
+      session = previewCurrentShift(session);
+    } else if (gameAction === "edit-shift") {
+      session = clearShiftPreview(session);
+      activeModal = null;
+    } else if (gameAction === "commit-shift") {
+      if (session.dpSession.complete && session.recoveryAction !== null && placedUpgrade !== session.recoveryAction) {
+        playSparkSound();
+        renderUi();
+        return;
+      }
+      const res = commitCurrentShift(session);
+      session = res.session;
+      if (res.committed) {
+        stationFeedbacks = {};
+        placingUpgrade = null;
+        placedUpgrade = null;
+        activeModal = null;
+        screen = "result";
+        craftAnimProgress = 0;
         playSuccessSound();
       } else {
-        playSuccessSound();
+        playSparkSound();
       }
+    } else if (gameAction === "restart-mission") {
+      session = createGameSession();
+      world = createWorldState();
+      stationFeedbacks = {};
+      placingUpgrade = null;
+      placedUpgrade = null;
+      activeModal = null;
+      screen = "playing";
+      timeSpeed = 1;
+      craftAnimProgress = 0;
     }
     renderUi();
     return;
   }
 
-  if (event.target.closest("[data-commit-intermission]")) {
-    finishShiftAndApplyUpgrade(game, game.selectedNightOrder);
-    world.canteenFedShift = false;
-    world.player.carrying = "none";
-    activeModal = null;
-    if (game.phase === "playing") playSuccessSound();
+  if (event.target.closest("[data-tune-rpm]")) {
+    const x = Number(session.draftDieselX) || 0.5;
+    session = probeDieselThrottle(session, x);
+    playEngineProbeSound(dieselCost(x));
+    syncStationFeedback("diesel");
     renderUi();
     return;
   }
 
-  const openCon = event.target.closest<HTMLElement>("[data-open-console]")?.dataset.openConsole;
-  if (openCon) {
-    openModal(openCon as LiveModal);
-    return;
-  }
-
-  const liveProbe = event.target.closest<HTMLElement>("[data-live-probe]")?.dataset.liveProbe;
-  if (liveProbe) {
-    const { wear } = probeLiveDiesel(game, Number(liveProbe));
-    playEngineProbeSound(wear);
+  const probeAttr = event.target.closest<HTMLElement>("[data-probe-x]")?.dataset.probeX;
+  if (probeAttr) {
+    const x = Number(probeAttr);
+    session = probeDieselThrottle(session, x);
+    playEngineProbeSound(dieselCost(x));
+    syncStationFeedback("diesel");
     renderUi();
     return;
   }
 
-  const dieselPlot = event.target.closest<SVGSVGElement>("[data-live-diesel-plot]");
+  if (event.target.closest("[data-apply-suboptimal-x]")) {
+    session = applySuboptimalDiesel(session, session.draftDieselX);
+    playSwitchSound(true);
+    syncStationFeedback("diesel");
+    renderUi();
+    return;
+  }
+
+  const dieselPlot = event.target.closest<SVGSVGElement>("[data-diesel-plot]");
   if (dieselPlot) {
     const rect = dieselPlot.getBoundingClientRect();
     const svgX = ((event.clientX - rect.left) / rect.width) * 640;
+    const lo = Number(dieselPlot.dataset.lo ?? "0");
     const hi = Number(dieselPlot.dataset.hi ?? "1");
-    const picked = Math.max(0.01, Math.min(hi - 0.01, ((svgX - 30) / 580) * hi));
-    const { wear } = probeLiveDiesel(game, picked);
-    playEngineProbeSound(wear);
-    renderUi();
-    return;
-  }
-
-  const batMode = event.target.closest<HTMLElement>("[data-live-battery]")?.dataset.liveBattery;
-  if (batMode) {
-    game.batteryMode = batMode as BatteryMode;
-    playSwitchSound(batMode !== "reserve");
-    renderUi();
-    return;
-  }
-
-  const swId = event.target.closest<HTMLElement>("[data-live-switch]")?.dataset.liveSwitch;
-  if (swId) {
-    handleSwitchToggle(swId as LineSwitchId);
-    return;
-  }
-
-  const lamStep = event.target.closest<HTMLElement>("[data-live-lam-step]")?.dataset.liveLamStep;
-  if (lamStep) {
-    game.pressureLambda = Math.max(0.45, Math.min(2.8, Math.round((game.pressureLambda + Number(lamStep)) * 100) / 100));
-    game.manualBypass = null;
-    const { overloaded } = getLiveAllocation(game);
-    if (overloaded) triggerExplosionAt(world, 645, 575, "spark", "⚡ ПЕРЕГРУЗКА!");
-    renderUi();
-    return;
-  }
-
-  const craftFocus = event.target.closest<HTMLElement>("[data-craft-focus]")?.dataset.craftFocus;
-  if (craftFocus) {
-    game.craftFocus = craftFocus as CraftFocus;
-    renderUi();
-    return;
-  }
-
-  if (event.target.closest("[data-start-craft]")) {
-    const res = startLiveCraft(game);
-    if (!res.ok && res.reason) {
-      triggerExplosionAt(world, 925, 915, "spark", res.reason);
+    const frac = Math.max(0.01, Math.min(0.99, (svgX - 36) / 568));
+    const picked = lo + frac * (hi - lo);
+    if (stationModes.diesel === "interactive") {
+      session = probeDieselThrottle(session, picked);
+      playEngineProbeSound(dieselCost(picked));
+      syncStationFeedback("diesel");
     } else {
-      playSwitchSound(true);
-      activeModal = null;
-      addFloatingCallout(world, 925, 860, "Станки запущены!", "#f5d78e");
+      session = selectDieselPointDraft(session, picked);
     }
     renderUi();
     return;
   }
 
-  const nightSel = event.target.closest<HTMLElement>("[data-select-night]")?.dataset.selectNight;
-  if (nightSel) {
-    game.selectedNightOrder = nightSel === "wait" ? null : (nightSel as RecoveryAction);
+  const batDelta = event.target.closest<HTMLElement>("[data-battery-delta]")?.dataset.batteryDelta;
+  if (batDelta !== undefined) {
+    session = setBatteryDelta(session, Number(batDelta));
+    playSwitchSound(Number(batDelta) !== 0);
+    syncStationFeedback("diesel");
+    renderUi();
+    return;
+  }
+
+  const swId = event.target.closest<HTMLElement>("[data-toggle-switch]")?.dataset.toggleSwitch;
+  if (swId) {
+    handleSwitchToggle(swId as LineSwitchId);
+    syncStationFeedback("lagrange");
+    renderUi();
+    return;
+  }
+
+  const lamStep = event.target.closest<HTMLElement>("[data-lambda-step]")?.dataset.lambdaStep;
+  if (lamStep) {
+    session = setDraftLambda(session, Math.round((session.draftLambda + Number(lamStep)) * 100) / 100);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-apply-wheel-direct]")) {
+    session = applyLagrangeWheel(session);
+    if (session.lastFeedback.kind === "incorrect-step") playSparkSound();
+    else playSuccessSound();
+    syncStationFeedback("lagrange");
+    renderUi();
+    return;
+  }
+
+  const simplexCell = event.target.closest<HTMLElement>("[data-simplex-cell]")?.dataset.simplexCell;
+  if (simplexCell) {
+    const [r, c] = simplexCell.split(":").map(Number);
+    if (Number.isInteger(r) && Number.isInteger(c)) {
+      session = selectSimplexCellDraft(session, r, c);
+      syncStationFeedback("simplex");
+      renderUi();
+    }
+    return;
+  }
+
+  if (event.target.closest("[data-step-bottleneck]")) {
+    session = stepWorkshopBottleneck(session);
     playSwitchSound(true);
+    syncStationFeedback("simplex");
+    renderUi();
+    return;
+  }
+
+  const craftBatch = event.target.closest<HTMLElement>("[data-craft-batch]")?.dataset.craftBatch;
+  if (craftBatch) {
+    const [cStr, pStr] = craftBatch.split(":");
+    session = startWorkshopCraft(session, { cable: Number(cStr), parts: Number(pStr) });
+    if (session.lastFeedback.kind === "incorrect-step") playSparkSound();
+    else playSuccessSound();
+    syncStationFeedback("simplex");
+    renderUi();
+    return;
+  }
+
+  const nightOrder = event.target.closest<HTMLElement>("[data-night-order]")?.dataset.nightOrder;
+  if (nightOrder) {
+    const act: RecoveryAction =
+      nightOrder === "repair" || nightOrder === "inverter" || nightOrder === "battery" ? nightOrder : null;
+    session = chooseNightWorkOrder(session, act);
+    if (placedUpgrade !== session.recoveryAction) {
+      placedUpgrade = null;
+    }
+    if (placingUpgrade !== session.recoveryAction) {
+      placingUpgrade = null;
+    }
+    if (session.lastFeedback.kind === "incorrect-step") playSparkSound();
+    else playSuccessSound();
+    syncStationFeedback("dp");
+    renderUi();
+    return;
+  }
+
+  const recoverySel = event.target.closest<HTMLElement>("[data-select-recovery]")?.dataset.selectRecovery;
+  if (recoverySel) {
+    session = selectRecoveryAction(session, recoverySel);
+    if (placedUpgrade !== session.recoveryAction) {
+      placedUpgrade = null;
+    }
+    placingUpgrade = null;
+    playSuccessSound();
+    syncStationFeedback("dp");
     renderUi();
   }
 });
 
 let lastTime = performance.now();
 let hudTickAccum = 0;
-let lastFuneralStage = -1;
 
 function loop(now: number): void {
   const dt = (now - lastTime) / 1000;
   lastTime = now;
 
-  updateLiveWorld(world, game, dt, input, activeModal !== null, () => {
-    activeModal = null;
-    lastFuneralStage = -1;
-    if (game.phase === "intermission") {
-      game.dpForecast = solveGridDpToEnd({ ...game.state, cable: game.liveCable, parts: game.liveParts });
-      game.selectedNightOrder = !game.state.assets.branchDamaged
-        ? (canAffordUpgrade(game, "inverter") ? "inverter" : null)
-        : (canAffordUpgrade(game, "repair") ? "repair" : null);
-    } else if (game.state.completedShifts >= 1 && game.phase === "playing") {
-      finishShiftAndApplyUpgrade(game, game.selectedNightOrder);
-    }
-    renderUi();
-  });
-
-  renderWorldCanvas(ctx, world, game);
-
-  if (game.phase === "funeral") {
-    const stage = getFuneralStage(world.funeralTimer);
-    if (stage !== lastFuneralStage) {
-      lastFuneralStage = stage;
-      renderUi();
-    } else {
-      const clockEl = overlayLayer.querySelector<HTMLElement>("[data-funeral-clock]");
-      if (clockEl) {
-        const s = Math.min(34, Math.floor(world.funeralTimer));
-        clockEl.textContent = `0:${String(s).padStart(2, "0")}`;
-      }
-    }
-  } else {
-    lastFuneralStage = -1;
+  if (screen === "playing" && activeModal === null && timeSpeed > 0 && session.productionPlan !== null) {
+    craftAnimProgress = (craftAnimProgress + dt * timeSpeed * 0.25) % 1;
   }
 
-  // Refresh HUD timer & live resource numbers smoothly 4 times a second when no modal slider is being dragged
+  const snapshot = buildWorldSnapshot(session, getCraftProgress(), placingUpgrade, placedUpgrade);
+  updateLiveWorld(world, snapshot, dt, input, activeModal !== null, screen === "playing", timeSpeed);
+  renderWorldCanvas(ctx, world, snapshot);
+
   hudTickAccum += dt;
-  if (hudTickAccum >= 0.25 && activeModal === null) {
+  if (hudTickAccum >= 0.3 && activeModal === null && screen === "playing") {
     hudTickAccum = 0;
-    hudLayer.innerHTML = renderLiveHud(game, world);
+    hudLayer.innerHTML = renderDispatcherHud(session, world, snapshot, screen, timeSpeed, tasksExpanded);
   }
 
   requestAnimationFrame(loop);

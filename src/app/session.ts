@@ -557,8 +557,6 @@ export function applyLagrangeWheel(session: GameSession): GameSession {
   const pump = Math.min(capArr[1], Math.max(0, weights[1] / lam - 1));
   const work = Math.min(capArr[2], Math.max(0, weights[2] / lam - 1));
   const sum = res + pump + work;
-  const totalCap = capArr[0] + capArr[1] + capArr[2];
-  const targetBudget = Math.min(budget, totalCap);
 
   if (sum > budget + 0.005) {
     const { learning, feedback } = withLearningEvent(
@@ -567,17 +565,28 @@ export function applyLagrangeWheel(session: GameSession): GameSession {
       { type: "confirm-step", step: "lagrange" },
       {
         accepted: false,
-        message: `Перегрузка сети! При давлении λ=${lam.toFixed(2)} нагрузка требует ${sum.toFixed(2)}, а генераторы дают только ${budget.toFixed(2)}. Повысьте λ.`,
-        rule: "Суммарное потребление не может превышать доступный бюджет E.",
+        message: `Перегрузка сети! При давлении λ=${lam.toFixed(2)} нагрузка требует ${sum.toFixed(2)}, а доступный бюджет равен ${budget.toFixed(2)}. Повысьте λ.`,
+        rule: "Суммарное потребление Σeᵢ не может превышать доступный бюджет E.",
         inputSummary: `λ=${lam.toFixed(2)} → Σe=${sum.toFixed(2)} > ${budget.toFixed(2)}`,
-        consequence: "Подстанция ушла в защиту — поднимите λ.",
+        checkedCondition: "e_r + e_p + e_w ≤ E_budget",
+        consequence: "План не применён — поднимите λ или выключите второстепенную линию.",
       },
     );
     return { ...session, learning, lastFeedback: feedback };
   }
 
-  // Advance lagrangeSession cleanly through derivatives -> lambda -> allocation if needed
-  let lag = session.lagrangeSession;
+  let lag =
+    session.lagrangeSession.phase === "complete"
+      ? createLagrangeSession(budget, [caps.residential, caps.pump, caps.workshop])
+      : session.lagrangeSession;
+
+  if (lag.phase === "lagrangian") {
+    lag = stepLagrange(lag, {
+      step: "lagrangian",
+      multiplierSign: "minus",
+      constraint: "sum-minus-energy",
+    }).session;
+  }
   if (lag.phase === "derivatives") {
     lag = stepLagrange(lag, {
       step: "derivatives",
@@ -592,22 +601,8 @@ export function applyLagrangeWheel(session: GameSession): GameSession {
     }).session;
   }
   if (lag.phase === "lambda") {
-    const lamRes = stepLagrange(lag, { step: "lambda", value: lam });
-    if (!lamRes.accepted) {
-      const { learning, feedback } = withLearningEvent(
-        session,
-        "lagrange",
-        { type: "confirm-step", step: "lagrange" },
-        {
-          accepted: false,
-          message: `Баланс не сошёлся (Σe=${sum.toFixed(2)} из ${targetBudget.toFixed(2)}). Покрутите регулятор λ ближе к зелёной зоне!`,
-          rule: "При верном λ суммарный отбор потребителей равен доступному бюджету E.",
-          inputSummary: `λ=${lam.toFixed(3)}, Σe=${sum.toFixed(2)}`,
-        },
-      );
-      return { ...session, learning, lastFeedback: feedback };
-    }
-    lag = lamRes.session;
+    const opt = solveLagrangeToEnd(budget, weights, [caps.residential, caps.pump, caps.workshop]);
+    lag = stepLagrange(lag, { step: "lambda", value: opt.lambda }).session;
   }
 
   const alloc: EnergyAllocation = { residential: res, pump, workshop: work };
@@ -730,7 +725,10 @@ export function setLagrangeAllocationDirect(
     return { ...session, learning, lastFeedback: feedback };
   }
 
-  let lag = session.lagrangeSession;
+  let lag =
+    session.lagrangeSession.phase === "complete"
+      ? createLagrangeSession(budget, [caps.residential, caps.pump, caps.workshop])
+      : session.lagrangeSession;
   if (lag.phase === "lagrangian") {
     lag = stepLagrange(lag, { step: "lagrangian", multiplierSign: "minus", constraint: "sum-minus-energy" }).session;
   }
@@ -820,8 +818,61 @@ export function startWorkshopCraft(session: GameSession, plan: ProductionPlan): 
 
 /** Game-mode helper: selects the night repair/upgrade order directly from forecast cards. */
 export function chooseNightWorkOrder(session: GameSession, action: RecoveryAction): GameSession {
+  if (action !== null) {
+    if (action === "repair" && !session.state.assets.branchDamaged) {
+      return {
+        ...session,
+        lastFeedback: {
+          kind: "incorrect-step",
+          title: "Ответвление уже восстановлено",
+          message: "Линия к домам Б1–Б2 уже отремонтирована. Выберите другой проект или ожидание.",
+          revealsAnswer: false,
+        },
+      };
+    }
+    if (action === "inverter" && session.state.assets.inverterUpgraded) {
+      return {
+        ...session,
+        lastFeedback: {
+          kind: "incorrect-step",
+          title: "Инвертор уже улучшен",
+          message: "Солнечный инверторный блок уже установлен в посёлке.",
+          revealsAnswer: false,
+        },
+      };
+    }
+    if (action === "battery" && session.state.assets.batteryExpanded) {
+      return {
+        ...session,
+        lastFeedback: {
+          kind: "incorrect-step",
+          title: "Батарея уже расширена",
+          message: "Дополнительный аккумуляторный модуль уже смонтирован.",
+          revealsAnswer: false,
+        },
+      };
+    }
+    const def = MISSION_CONFIG.upgrades[action];
+    const availCable = session.state.cable + (session.productionPlan?.cable ?? 0);
+    const availParts = session.state.parts + (session.productionPlan?.parts ?? 0);
+    if (availCable + 1e-6 < def.cableCost || availParts + 1e-6 < def.partsCost) {
+      return {
+        ...session,
+        lastFeedback: {
+          kind: "incorrect-step",
+          title: "Недостаточно материалов для проекта",
+          message: `Для «${def.name}» требуется ${def.cableCost} кабеля и ${def.partsCost} деталей, доступно ${availCable.toFixed(2)} кабеля и ${availParts.toFixed(2)} деталей.`,
+          rule: "Затраты проекта (c_cost, p_cost) не могут превышать запас склада и выпуск цеха 03.",
+          checkedCondition: `c ≥ ${def.cableCost}, p ≥ ${def.partsCost}`,
+          revealsAnswer: false,
+        },
+      };
+    }
+  }
+
   const optimalAction = session.dpResult.policy[0]?.action ?? null;
-  const isSub = action !== optimalAction;
+  const cand = session.dpResult.initialNode.candidates.find((c) => c.action === action);
+  const isSub = action !== optimalAction || cand?.value === null;
   const doneDp: DpLearningSession<GridState> = {
     ...session.dpSession,
     rowIndex: session.dpSession.rows.length,
@@ -835,10 +886,10 @@ export function chooseNightWorkOrder(session: GameSession, action: RecoveryActio
     shiftPreview: null,
     lastFeedback: {
       kind: isSub ? "feasible-suboptimal" : "accepted",
-      title: isSub ? "Выбран рискованный наряд" : "Ночной наряд утверждён",
+      title: isSub ? "Выбран неоптимальный или рискованный проект" : "Проект развития утверждён",
       message: action
-        ? `Бригада выполнит: ${MISSION_CONFIG.upgrades[action].name}.`
-        : "Бригада остаётся в дежурстве без затрат материалов.",
+        ? `Выбран проект «${MISSION_CONFIG.upgrades[action].name}».${cand?.value === null ? " Внимание: по прогнозу Беллмана этого недостаточно для прохождения 2-й смены!" : ""}`
+        : "Материалы сохранены в резерв без строительства в этой смене.",
       revealsAnswer: false,
     },
   };
