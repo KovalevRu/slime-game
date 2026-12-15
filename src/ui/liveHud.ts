@@ -7,8 +7,6 @@ import {
 } from "../app/session.ts";
 import {
   FIELD_REPAIR_COST,
-  MISSION_PROFILES,
-  MISSION_PROFILE_LIST,
   getShiftEvent,
 } from "../domain/mission.ts";
 import {
@@ -22,6 +20,12 @@ import type { WorldSnapshot, WorldState } from "../world/types.ts";
 import type { UpgradeId } from "../domain/types.ts";
 import type { LearningFeedback } from "../learning/index.ts";
 import { renderResultOverlay } from "./app.ts";
+import {
+  DEFAULT_PRES_DEMO,
+  renderPresentationOverlay,
+  type PresentationDemoState,
+} from "./presentation.ts";
+import { renderStartMenu } from "./startMenu.ts";
 import { renderStationModal, type ModalMode } from "./stations.ts";
 import { renderTutorialModal } from "./tutorial.ts";
 
@@ -205,41 +209,21 @@ export function renderDispatcherOverlay(
   placedUpgrade: UpgradeId | null = null,
   tutorialOpen = false,
   tutorialStep = 0,
+  presentationOpen = false,
+  presentationSlide = 0,
+  isFullscreen = false,
+  presentationDemo: PresentationDemoState = DEFAULT_PRES_DEMO,
 ): string {
+  if (presentationOpen) {
+    return renderPresentationOverlay(presentationSlide, isFullscreen, presentationDemo);
+  }
+
   if (tutorialOpen) {
     return renderTutorialModal(tutorialStep, screen === "start");
   }
 
   if (screen === "start") {
-    return `
-      <div class="start-backdrop">
-        <section class="start-card panel" role="dialog" aria-modal="true" aria-label="Стартовый экран">
-          <p class="eyebrow">ПОСЛЕДНЯЯ ЛИНИЯ · СИМУЛЯТОР ДИСПЕТЧЕРА</p>
-          <h1>Последняя линия</h1>
-          <p class="start-desc">
-            Вы — инженер-диспетчер автономного посёлка после шторма. Решайте 4 связанные задачи оптимизации вручную без подсказок и блокировок: любые ошибки физически скажутся на оборудовании, сети и жителях.
-          </p>
-          <div class="profile-picker">
-            <span class="eyebrow">СЦЕНАРИЙ И ПРОФИЛЬ ПОГОДЫ</span>
-            <div class="profile-cards">
-              ${MISSION_PROFILE_LIST.map((pid) => {
-                const prof = MISSION_PROFILES[pid];
-                const active = session.profileId === pid;
-                return `<button type="button" class="profile-card${active ? " is-selected" : ""}" data-select-profile="${pid}">
-                  <strong>${safe(prof.name)}</strong>
-                  <small>${safe(prof.subtitle ?? "")}</small>
-                </button>`;
-              }).join("")}
-            </div>
-          </div>
-          <div class="preview-actions">
-            <button type="button" class="primary-button start-btn" data-start-game>Открыть пульт диспетчера ▶</button>
-            <button type="button" class="secondary-button start-btn" data-open-tutorial>📘 Обучение</button>
-            <a class="hud-link" href="./guide.html" target="_blank" rel="noopener">Памятка ↗</a>
-          </div>
-        </section>
-      </div>
-    `;
+    return renderStartMenu(session);
   }
 
   if (screen === "result") {

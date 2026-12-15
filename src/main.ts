@@ -42,7 +42,14 @@ import {
   type DispatcherScreen,
   type TimeSpeed,
 } from "./ui/liveHud.ts";
+import {
+  DEFAULT_PRES_DEMO,
+  TOTAL_PRESENTATION_SLIDES,
+  renderPresentationDemoResult,
+  type PresentationDemoState,
+} from "./ui/presentation.ts";
 import type { ModalMode } from "./ui/stations.ts";
+import { renderMenu3dScene } from "./world/menuScene3d.ts";
 import { renderWorldCanvas } from "./world/renderer.ts";
 import {
   addFloatingCallout,
@@ -96,6 +103,9 @@ let screen: DispatcherScreen = "start";
 let activeModal: ModalMode = null;
 let tutorialOpen = false;
 let tutorialStep = 0;
+let presentationOpen = false;
+let presentationSlide = 0;
+let presentationDemo: PresentationDemoState = { ...DEFAULT_PRES_DEMO };
 let timeSpeed: TimeSpeed = 1;
 let craftAnimProgress = 0;
 let placingUpgrade: UpgradeId | null = null;
@@ -105,6 +115,7 @@ let hudPointerActive = false;
 let lastPointerUpMs = 0;
 let lastHudHtml = "";
 let lastOverlayHtml = "";
+const menuPointerOffset = { x: 0, y: 0 };
 
 let stationFeedbacks: Partial<Record<StationId, LearningFeedback>> = {};
 
@@ -207,6 +218,10 @@ function renderUi(): void {
       placedUpgrade,
       tutorialOpen,
       tutorialStep,
+      presentationOpen,
+      presentationSlide,
+      Boolean(document.fullscreenElement),
+      presentationDemo,
     ),
   );
 }
@@ -351,9 +366,10 @@ function openStation(station: StationId): void {
 }
 
 function closeModal(): void {
-  if (activeModal === null && !tutorialOpen) return;
+  if (activeModal === null && !tutorialOpen && !presentationOpen) return;
   activeModal = null;
   tutorialOpen = false;
+  presentationOpen = false;
   renderUi();
 }
 
@@ -614,6 +630,38 @@ window.addEventListener("keydown", (event: KeyboardEvent) => {
   const activeTag = document.activeElement?.tagName;
   if (activeTag === "INPUT" || activeTag === "SELECT") return;
 
+  if (presentationOpen) {
+    if (event.key === "ArrowRight" || event.key === " ") {
+      event.preventDefault();
+      presentationSlide = Math.min(TOTAL_PRESENTATION_SLIDES - 1, presentationSlide + 1);
+      playSwitchSound(true);
+      renderUi();
+      return;
+    }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      presentationSlide = Math.max(0, presentationSlide - 1);
+      playSwitchSound(true);
+      renderUi();
+      return;
+    }
+    if (event.key.toLowerCase() === "f" || event.key.toLowerCase() === "а") {
+      event.preventDefault();
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.();
+      } else {
+        void document.documentElement.requestFullscreen?.();
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      presentationOpen = false;
+      renderUi();
+      return;
+    }
+  }
+
   if (event.key === "Escape" && (activeModal !== null || tutorialOpen)) {
     event.preventDefault();
     closeModal();
@@ -710,6 +758,106 @@ root.addEventListener("click", (event: MouseEvent) => {
 
   if (event.target.closest("[data-close-villager]")) {
     world.selectedNpcId = null;
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-open-presentation]")) {
+    ensureSoundtrack();
+    presentationOpen = true;
+    presentationSlide = 0;
+    presentationDemo = { ...DEFAULT_PRES_DEMO };
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
+  const demoPreset = event.target.closest<HTMLElement>("[data-pres-preset]")?.dataset.presPreset;
+  if (demoPreset) {
+    if (demoPreset === "optimal") {
+      presentationDemo = { ...DEFAULT_PRES_DEMO };
+    } else if (demoPreset === "line-burn") {
+      presentationDemo = {
+        dieselX: 0.48,
+        batteryDelta: 0,
+        branchSwitchOn: false,
+        resPower: 1.8,
+        pumpPower: 4.8,
+        workPower: 0.4,
+      };
+    } else if (demoPreset === "blackout") {
+      presentationDemo = {
+        dieselX: 0.48,
+        batteryDelta: 0,
+        branchSwitchOn: false,
+        resPower: 4.5,
+        pumpPower: 3.8,
+        workPower: 2.5,
+      };
+    } else if (demoPreset === "short-circuit") {
+      presentationDemo = {
+        dieselX: 0.48,
+        batteryDelta: 0,
+        branchSwitchOn: true,
+        resPower: 3.1,
+        pumpPower: 2.3,
+        workPower: 1.7,
+      };
+    }
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-pres-prev]")) {
+    presentationSlide = Math.max(0, presentationSlide - 1);
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-pres-next]")) {
+    presentationSlide = Math.min(TOTAL_PRESENTATION_SLIDES - 1, presentationSlide + 1);
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
+  const presDot = event.target.closest<HTMLElement>("[data-pres-dot]")?.dataset.presDot;
+  if (presDot !== undefined) {
+    presentationSlide = Math.max(0, Math.min(TOTAL_PRESENTATION_SLIDES - 1, Number(presDot) || 0));
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-pres-fullscreen]")) {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+    } else {
+      void document.documentElement.requestFullscreen?.();
+    }
+    return;
+  }
+
+  if (event.target.closest("[data-pres-close]")) {
+    presentationOpen = false;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+    }
+    playSwitchSound(false);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-pres-play]")) {
+    ensureSoundtrack();
+    presentationOpen = false;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+    }
+    screen = "playing";
+    setMusicMode("calm");
     renderUi();
     return;
   }
@@ -941,6 +1089,39 @@ root.addEventListener("click", (event: MouseEvent) => {
   }
 });
 
+root.addEventListener("input", (event: Event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement)) return;
+  const key = target.dataset.presDemoInput as keyof PresentationDemoState | undefined;
+  if (!key || key === "branchSwitchOn") return;
+
+  presentationDemo = { ...presentationDemo, [key]: Number(target.value) };
+  const labelIdMap: Record<Exclude<keyof PresentationDemoState, "branchSwitchOn">, string> = {
+    dieselX: "demo-val-x",
+    batteryDelta: "demo-val-b",
+    resPower: "demo-val-res",
+    pumpPower: "demo-val-pump",
+    workPower: "demo-val-work",
+  };
+  const labelEl = document.getElementById(labelIdMap[key]);
+  if (labelEl) labelEl.textContent = Number(target.value).toFixed(2).replace(".", ",");
+  const liveBox = document.getElementById("pres-demo-live");
+  if (liveBox) liveBox.innerHTML = renderPresentationDemoResult(presentationDemo);
+});
+
+root.addEventListener("change", (event: Event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement)) return;
+  if (!target.matches("[data-pres-demo-branch]")) return;
+  presentationDemo = { ...presentationDemo, branchSwitchOn: target.checked };
+  const span = target.parentElement?.querySelector("span");
+  if (span) {
+    span.textContent = `Рубильник оборванной линии Б1–Б2 (${target.checked ? "ВКЛ ⚠" : "ВЫКЛ"})`;
+  }
+  const liveBox = document.getElementById("pres-demo-live");
+  if (liveBox) liveBox.innerHTML = renderPresentationDemoResult(presentationDemo);
+});
+
 let lastTime = performance.now();
 let hudTickAccum = 0;
 
@@ -957,6 +1138,14 @@ function triggerWorldSurge(): void {
   triggerAccidentBurst(world, zx, zy, "short");
   addFloatingCallout(world, zx, zy - 46, `⚡ ${surge.title}`, "#ffcf73");
 }
+
+window.addEventListener("pointermove", (event: PointerEvent) => {
+  if (screen !== "start") return;
+  const nx = (event.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+  const ny = (event.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+  menuPointerOffset.x = nx;
+  menuPointerOffset.y = ny;
+});
 
 function loop(now: number): void {
   const dt = (now - lastTime) / 1000;
@@ -997,9 +1186,13 @@ function loop(now: number): void {
 
   const snapshot = getCurrentSnapshot();
   const isSimActive = screen === "playing" || screen === "simulating";
-  const modalOpen = activeModal !== null || tutorialOpen;
+  const modalOpen = activeModal !== null || tutorialOpen || presentationOpen;
   updateLiveWorld(world, snapshot, dt, input, modalOpen, isSimActive, timeSpeed);
-  renderWorldCanvas(ctx, world, snapshot);
+  if (screen === "start" && !presentationOpen) {
+    renderMenu3dScene(ctx, now / 1000, menuPointerOffset);
+  } else if (screen !== "start") {
+    renderWorldCanvas(ctx, world, snapshot);
+  }
 
   hudTickAccum += dt;
   const hudInterval = screen === "simulating" ? 0.15 : 0.45;
