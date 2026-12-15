@@ -123,6 +123,7 @@ export function renderDispatcherHud(
           ${session.history.length > 0 && screen !== "simulating" ? `<button type="button" class="hud-btn" data-open-report>Отчёт</button>` : ""}
           ${screen === "playing" && status.kind === "ongoing" && !surgeTriggered ? `<button type="button" class="hud-btn" data-trigger-surge>⚡ Новая вводная</button>` : ""}
           <button type="button" class="hud-btn" data-restart-game>Заново</button>
+          <button type="button" class="hud-btn" data-back-to-menu>Меню</button>
         </div>
       </header>
     </div>

@@ -264,6 +264,7 @@ export function renderResultOverlay(session: GameSession, world: WorldState): st
                 ? `<button type="button" class="primary-button" data-screen="shift">Перейти к Смене ${state.completedShifts + 1} →</button>`
                 : `<button type="button" class="primary-button" data-game-action="restart-mission">Пройти миссию заново</button>`
             }
+            <button type="button" class="secondary-button" data-back-to-menu>В меню</button>
           </div>
         </div>
       </section>

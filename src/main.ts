@@ -949,7 +949,7 @@ root.addEventListener("click", (event: MouseEvent) => {
     return;
   }
 
-  if (event.target.closest("[data-restart-game]")) {
+  const resetRunTo = (targetScreen: DispatcherScreen): void => {
     const prevWaveId = session.waveState.sessionWave.id;
     const profId = session.profileId;
     activePlayback = null;
@@ -959,11 +959,22 @@ root.addEventListener("click", (event: MouseEvent) => {
     placingUpgrade = null;
     placedUpgrade = null;
     activeModal = null;
-    screen = "playing";
+    tutorialOpen = false;
+    presentationOpen = false;
+    screen = targetScreen;
     timeSpeed = 1;
     craftAnimProgress = 0;
-    setMusicMode("calm");
+    setMusicMode(targetScreen === "start" ? "none" : "calm");
     renderUi();
+  };
+
+  if (event.target.closest("[data-back-to-menu]")) {
+    resetRunTo("start");
+    return;
+  }
+
+  if (event.target.closest("[data-restart-game]")) {
+    resetRunTo("playing");
     return;
   }
 
