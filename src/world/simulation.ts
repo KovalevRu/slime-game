@@ -14,7 +14,7 @@ import {
   type WorldSnapshot,
   type WorldState,
 } from "./types.ts";
-import { BUILD_SLOTS } from "./villageLayout.ts";
+import { BUILD_SLOTS, BUILDING_ZONES } from "./villageLayout.ts";
 import { getShiftEvent } from "../domain/mission.ts";
 
 function createInitialNpcs(): NpcEntity[] {
@@ -26,6 +26,8 @@ function createInitialNpcs(): NpcEntity[] {
       role: "cook",
       activity: "working",
       happiness: 78,
+      alive: true,
+      causeOfDeath: null,
       x: 665,
       y: 355,
       waypoints: [
@@ -55,6 +57,8 @@ function createInitialNpcs(): NpcEntity[] {
       role: "waterCarrier",
       activity: "working",
       happiness: 72,
+      alive: true,
+      causeOfDeath: null,
       x: 1260,
       y: 695,
       waypoints: [
@@ -84,6 +88,8 @@ function createInitialNpcs(): NpcEntity[] {
       role: "worker",
       activity: "hauling",
       happiness: 75,
+      alive: true,
+      causeOfDeath: null,
       x: 1060,
       y: 1020,
       waypoints: [
@@ -113,6 +119,8 @@ function createInitialNpcs(): NpcEntity[] {
       role: "worker",
       activity: "working",
       happiness: 80,
+      alive: true,
+      causeOfDeath: null,
       x: 420,
       y: 375,
       waypoints: [
@@ -142,6 +150,8 @@ function createInitialNpcs(): NpcEntity[] {
       role: "resident",
       activity: "resting",
       happiness: 55,
+      alive: true,
+      causeOfDeath: null,
       x: 1320,
       y: 375,
       waypoints: [
@@ -171,6 +181,8 @@ function createInitialNpcs(): NpcEntity[] {
       role: "worker",
       activity: "working",
       happiness: 79,
+      alive: true,
+      causeOfDeath: null,
       x: 645,
       y: 695,
       waypoints: [
@@ -234,6 +246,9 @@ export function createWorldState(): WorldState {
     npcs: createInitialNpcs(),
     particles: [],
     callouts: [],
+    faultZones: {},
+    screenShake: 0,
+    blackout: false,
     selectedNpcId: null,
     hoveredZoneId: null,
     hoveredPoleId: null,
@@ -300,8 +315,42 @@ export function screenToWorld(world: WorldState, screenX: number, screenY: numbe
 }
 
 export function getAverageVillageHappiness(world: WorldState): number {
-  if (world.npcs.length === 0) return 0;
-  return Math.round(world.npcs.reduce((sum, n) => sum + n.happiness, 0) / world.npcs.length);
+  const living = world.npcs.filter((n) => n.alive);
+  if (living.length === 0) return 0;
+  return Math.round(living.reduce((sum, n) => sum + n.happiness, 0) / living.length);
+}
+
+export function triggerAccidentBurst(
+  world: WorldState,
+  x: number,
+  y: number,
+  kind: "fire" | "short" | "explosion",
+): void {
+  const count = kind === "explosion" ? 36 : 22;
+  for (let i = 0; i < count; i += 1) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = kind === "explosion" ? 45 + Math.random() * 140 : 30 + Math.random() * 80;
+    const isSmoke = i % 3 === 0;
+    world.particles.push({
+      x: x + (Math.random() - 0.5) * 24,
+      y: y + (Math.random() - 0.5) * 16,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - (isSmoke ? 32 : 12),
+      life: 0,
+      maxLife: isSmoke ? 1.5 : 0.75,
+      size: isSmoke ? 9 + Math.random() * 8 : 4 + Math.random() * 5,
+      color: isSmoke
+        ? "rgba(42, 38, 34, 0.72)"
+        : kind === "short"
+          ? Math.random() < 0.5 ? "#ffe985" : "#80d8ff"
+          : Math.random() < 0.5 ? "#ff7a33" : "#ffcc4d",
+      kind: isSmoke ? "smoke" : kind === "short" ? "spark" : "fire",
+    });
+  }
+  if (kind === "explosion") {
+    world.screenShake = Math.max(world.screenShake, 12);
+    world.lightningAlpha = Math.max(world.lightningAlpha, 0.35);
+  }
 }
 
 export function addFloatingCallout(
@@ -448,21 +497,60 @@ function spawnWorldParticles(world: WorldState, snapshot: WorldSnapshot, dt: num
       kind: "rain",
     });
   }
+
+  for (const [zoneId, fault] of Object.entries(world.faultZones)) {
+    if (!fault) continue;
+    const zone = BUILDING_ZONES.find((z) => z.id === zoneId);
+    if (!zone) continue;
+    if (Math.random() < dt * 16) {
+      const isFire = fault === "fire" || fault === "overheat";
+      particles.push({
+        x: zone.x + (Math.random() - 0.5) * (zone.w * 0.65),
+        y: zone.y - zone.h * 0.2,
+        vx: (Math.random() - 0.5) * 28,
+        vy: -34 - Math.random() * 35,
+        life: 0,
+        maxLife: isFire ? 0.85 : 1.2,
+        size: isFire ? 4 + Math.random() * 5 : 6 + Math.random() * 6,
+        color:
+          fault === "short"
+            ? "#ffe985"
+            : Math.random() < 0.45
+              ? "#ff6d2b"
+              : "rgba(38, 34, 30, 0.65)",
+        kind: fault === "short" ? "spark" : Math.random() < 0.45 ? "fire" : "smoke",
+      });
+    }
+  }
 }
 
-function computeNpcHappiness(npc: NpcEntity, snapshot: WorldSnapshot): number {
+function computeNpcHappiness(npc: NpcEntity, snapshot: WorldSnapshot, world: WorldState): number {
+  if (!npc.alive) return 0;
   const { allocation, state, switches } = snapshot;
   let score = 66;
   if (!state.assets.branchDamaged && switches.branch) score += 16;
   if (switches.residential && allocation.residential >= 3) score += 14;
   else score -= 18;
   if (state.water >= 2.0) score += 4;
-  if (state.water < 1.3) score -= 18;
+  if (state.water < 1.3) score -= 22;
+  if (state.water <= 0.01) score -= 35;
   if (npc.role === "resident" && state.assets.branchDamaged) score -= 10;
-  return Math.max(10, Math.min(100, Math.round(score)));
+  if (world.blackout) score -= 30;
+  if (Object.keys(world.faultZones).length > 0) score -= 15;
+  const deadCount = world.npcs.filter((n) => !n.alive).length;
+  score -= deadCount * 16;
+  return Math.max(5, Math.min(100, Math.round(score)));
 }
 
-function chooseNpcBubble(npc: NpcEntity, snapshot: WorldSnapshot): string | null {
+function chooseNpcBubble(npc: NpcEntity, snapshot: WorldSnapshot, world: WorldState): string | null {
+  if (!npc.alive) return null;
+  const deadSomeone = world.npcs.find((n) => !n.alive);
+  if (deadSomeone && Math.random() < 0.45) {
+    return `${deadSomeone.name} не выжил(а)...`;
+  }
+  if (world.blackout) return "Полный блэкаут!";
+  if (snapshot.state.assets.dieselDamaged) return "Дизель взорвался!";
+  if (snapshot.state.water <= 0.05) return "Вода кончилась!";
   const { state, switches, craftProgress, placedUpgrade } = snapshot;
   if (npc.activity === "resting") {
     return !state.assets.branchDamaged && switches.branch ? "Спокойная смена" : "Перерыв в посёлке";
@@ -503,6 +591,8 @@ function syncNpcRoutesWithBuiltObjects(world: WorldState, snapshot: WorldSnapsho
     repair: !state.assets.branchDamaged || placedUpgrade === "repair",
     inverter: state.assets.inverterUpgraded || placedUpgrade === "inverter",
     battery: state.assets.batteryExpanded || placedUpgrade === "battery",
+    greenhouse: state.assets.greenhouseBuilt || placedUpgrade === "greenhouse",
+    purifier: state.assets.purifierBuilt || placedUpgrade === "purifier",
   };
 
   for (const slot of BUILD_SLOTS) {
@@ -510,7 +600,9 @@ function syncNpcRoutesWithBuiltObjects(world: WorldState, snapshot: WorldSnapsho
     for (const npc of world.npcs) {
       const shouldVisit =
         (slot.id === "repair" && (npc.id === "npc-max" || npc.id === "npc-dima")) ||
-        ((slot.id === "inverter" || slot.id === "battery") && npc.id === "npc-olga");
+        ((slot.id === "inverter" || slot.id === "battery") && npc.id === "npc-olga") ||
+        (slot.id === "greenhouse" && (npc.id === "npc-sergey" || npc.id === "npc-anna")) ||
+        (slot.id === "purifier" && npc.id === "npc-ivan");
       if (!shouldVisit) continue;
       const alreadyHas = npc.waypoints.some(
         (wp) => wp.x === slot.npcVisitPoint.x && wp.y === slot.npcVisitPoint.y,
@@ -566,6 +658,9 @@ export function updateLiveWorld(
   if (world.lightningAlpha > 0) {
     world.lightningAlpha = Math.max(0, world.lightningAlpha - simDt * 1.8);
   }
+  if (world.screenShake > 0) {
+    world.screenShake = Math.max(0, world.screenShake - clampedDt * 24);
+  }
 
   world.nextLightningIn -= simDt;
   if (world.nextLightningIn <= 0) {
@@ -577,13 +672,17 @@ export function updateLiveWorld(
   // NPCs
   syncNpcRoutesWithBuiltObjects(world, snapshot);
   for (const npc of world.npcs) {
-    npc.happiness = computeNpcHappiness(npc, snapshot);
+    npc.happiness = computeNpcHappiness(npc, snapshot, world);
+    if (!npc.alive) {
+      npc.bubbleText = null;
+      continue;
+    }
 
     if (npc.bubbleTimer > 0) {
       npc.bubbleTimer -= simDt;
       if (npc.bubbleTimer <= 0) npc.bubbleText = null;
-    } else if (Math.random() < simDt * 0.2) {
-      npc.bubbleText = chooseNpcBubble(npc, snapshot);
+    } else if (Math.random() < simDt * 0.22) {
+      npc.bubbleText = chooseNpcBubble(npc, snapshot, world);
       npc.bubbleTimer = 2.4;
     }
 

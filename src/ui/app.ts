@@ -1,16 +1,8 @@
-import {
-  collectShiftDecisions,
-  getActiveDieselLoad,
-  type GameSession,
-  type StationId,
-} from "../app/session.ts";
-import { MISSION_CONFIG, getShiftEvent } from "../domain/mission.ts";
+import { getSessionConfig, type GameSession, type StationId } from "../app/session.ts";
 import { getMissionStatus } from "../domain/model.ts";
+import type { AlgorithmStepAudit, ShiftEfficiencyEvaluation } from "../domain/types.ts";
 import { getAverageVillageHappiness } from "../world/simulation.ts";
 import type { WorldState } from "../world/types.ts";
-import { renderStationModal, type ModalMode } from "./stations.ts";
-
-export type Screen = "mission" | "shift" | "result";
 
 function fmt(v: number, digits = 2): string {
   return v.toFixed(digits).replace(".", ",");
@@ -22,231 +14,254 @@ function safe(v: string): string {
   );
 }
 
-export function renderHud(session: GameSession, screen: Screen, world: WorldState): string {
-  const { state } = session;
-  const event = getShiftEvent(Math.min(state.completedShifts, MISSION_CONFIG.totalShifts - 1));
-  const status = getMissionStatus(state);
-  const avgHappiness = getAverageVillageHappiness(world);
+const stationTitles: Record<StationId, string> = {
+  diesel: "01 · Ломаные (Дизель и ΔB)",
+  lagrange: "02 · Лагранж / ККТ (Сеть)",
+  simplex: "03 · Симплекс-метод (Цех)",
+  dp: "04 · Беллман (Штаб развития)",
+};
 
-  const tasks: Array<{ id: StationId; label: string; done: boolean }> = [
-    { id: "diesel", label: "01 Дизель", done: getActiveDieselLoad(session) !== null },
-    { id: "lagrange", label: "02 Сеть", done: session.lagrangeSession.phase === "complete" },
-    { id: "simplex", label: "03 Цех", done: session.productionPlan !== null },
-    { id: "dp", label: "04 Ремонт", done: session.dpSession.complete },
-  ];
-  const ready = collectShiftDecisions(session) !== null;
-  const needsBranchClose = !state.assets.branchDamaged && !session.switches.branch && status.kind === "ongoing";
+function renderStationAuditSection(
+  audits: AlgorithmStepAudit[],
+  evaluation?: ShiftEfficiencyEvaluation,
+): string {
+  const stations: StationId[] = ["diesel", "lagrange", "simplex", "dp"];
+  return stations
+    .map((st) => {
+      const items = audits.filter((a) => a.station === st);
+      const score = evaluation?.stations.find((s) => s.station === st);
+      const effPct = score ? Math.round(score.efficiency * 100) : null;
+      const thrPct = score ? Math.round(score.threshold * 100) : null;
 
-  const selectedNpc = world.selectedNpcId
-    ? world.npcs.find((n) => n.id === world.selectedNpcId) ?? null
-    : null;
+      const errCount = items.filter((a) => a.severity === "error").length;
+      const subCount = items.filter((a) => a.severity === "suboptimal").length;
+      const badge = score
+        ? `<span class="${score.passed ? "text-ok" : "text-danger"}">Эффективность: ${effPct}% (порог ${thrPct}%)</span>`
+        : items.length === 0
+          ? `<span class="text-warn">Не настраивалось</span>`
+          : errCount > 0
+            ? `<span class="text-danger">Ошибок: ${errCount}${subCount > 0 ? `, откл.: ${subCount}` : ""}</span>`
+            : subCount > 0
+              ? `<span class="text-warn">Отклонения (${subCount})</span>`
+              : `<span class="text-ok">Совпадает с алгоритмом</span>`;
 
-  const activityNames: Record<string, string> = {
-    working: "Работает на участке",
-    resting: "Отдыхает в посёлке",
-    hauling: "Переносит материалы",
-    chilling: "Ждёт подключения света",
-  };
+      const comparisonHtml = score
+        ? `<div class="audit-item ${score.passed ? "is-ok" : "is-error"}">
+            <div class="audit-head">
+              <strong>Сравнение итога с эталонным алгоритмом</strong>
+              <span>${score.passed ? "✓ Выше порога" : "✕ Ниже порога"}</span>
+            </div>
+            <div class="audit-row"><b>Ваш итог:</b> ${safe(score.playerMetric)}</div>
+            <div class="audit-row"><b>Эталон алгоритма:</b> ${safe(score.optimalMetric)}</div>
+            <div class="audit-row"><b>Отклонение / дефицит:</b> ${safe(score.deficitSummary)}</div>
+          </div>`
+        : "";
 
-  return `
-    <header class="hud-top">
-      <div class="hud-brand">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <div>
-          <strong>Последняя линия</strong>
-          <small>${safe(event.title)} · ${safe(event.weatherLabel)}</small>
+      return `
+        <div class="subcard postmortem-station">
+          <div class="subcard-head">
+            <strong>${stationTitles[st]}</strong>
+            ${badge}
+          </div>
+          ${comparisonHtml}
+          ${
+            items.length === 0
+              ? `<p class="muted-small">Игрок не задал параметры на этой станции — применены нулевые значения по умолчанию.</p>`
+              : `<div class="audit-list">
+                  ${items
+                    .map(
+                      (item) => `<div class="audit-item is-${item.severity}">
+                        <div class="audit-head">
+                          <strong>${safe(item.stepLabel)}</strong>
+                          <span>${item.severity === "ok" ? "✓ В норме" : item.severity === "suboptimal" ? "⚠ Отклонение" : "✕ Ошибка"}</span>
+                        </div>
+                        <div class="audit-row"><b>Ваш ввод:</b> ${safe(item.playerInput)}</div>
+                        <div class="audit-row"><b>Алгоритм:</b> ${safe(item.expectedLogic)}</div>
+                        <div class="audit-row"><b>Эффект в мире:</b> ${safe(item.impactSummary)}</div>
+                      </div>`,
+                    )
+                    .join("")}
+                </div>`
+          }
         </div>
-      </div>
-
-      <div class="hud-stocks" aria-label="Запасы посёлка">
-        <span class="hud-pill"><b>Топливо</b> ${fmt(state.fuel)}</span>
-        <span class="hud-pill"><b>Вода</b> ${fmt(state.water)} <small>/ ≥1,5</small></span>
-        <span class="hud-pill"><b>Батарея</b> ${fmt(state.batteryCharge)}/${fmt(state.batteryCapacity, 1)}</span>
-        <span class="hud-pill"><b>Комфорт</b> ${state.comfort}/5</span>
-        <span class="hud-pill ${avgHappiness >= 70 ? "is-ok" : avgHappiness < 45 ? "is-danger" : "is-warn"}"><b>Счастье</b> ${avgHappiness}%</span>
-        <span class="hud-pill"><b>Склад</b> М:${fmt(state.metal, 1)} К:${fmt(state.components, 1)} Каб:${fmt(state.cable, 1)} Зап:${fmt(state.parts, 1)}</span>
-        <span class="hud-pill ${state.assets.branchDamaged ? "is-danger" : session.switches.branch ? "is-ok" : "is-warn"}">
-          <b>Линия</b> ${state.assets.branchDamaged ? "Обрыв" : session.switches.branch ? "Запитана" : "Выкл."}
-        </span>
-      </div>
-
-      <div class="hud-actions">
-        <button type="button" class="hud-btn" data-screen="mission">Брифинг</button>
-        <a class="hud-link" href="./guide.html" target="_blank" rel="noopener">Памятка ↗</a>
-        ${session.history.length > 0 ? `<button type="button" class="hud-btn" data-screen="result">Отчёт</button>` : ""}
-        <button type="button" class="hud-btn" data-game-action="restart-mission">Заново</button>
-      </div>
-    </header>
-
-    ${
-      screen === "shift" && status.kind === "ongoing"
-        ? `
-      <div class="hud-bottom">
-        <div class="hud-tasks" aria-label="Консоли смены">
-          ${tasks
-            .map(
-              (t) => `<button type="button" class="task-pill${t.done ? " is-done" : ""}" data-open-station="${t.id}">
-                <span>${t.done ? "✓" : "○"}</span> ${t.label}
-              </button>`,
-            )
-            .join("")}
-          <button type="button" class="task-pill task-commit${ready ? " is-ready" : ""}" data-open-preview>
-            ${ready ? "▶ Запустить смену" : "Предпросмотр смены"}
-          </button>
-        </div>
-
-        <div class="hud-controls-hint">
-          <span><b>WASD</b> — бегать</span>
-          <span><b>E / Клик по зданию</b> — пульт</span>
-          <span><b>Клик по жителю</b> — дела и еда</span>
-        </div>
-      </div>
-      ${
-        selectedNpc
-          ? `<div class="villager-card">
-              <div class="villager-card-head">
-                <strong>${safe(selectedNpc.name)}</strong>
-                <button type="button" class="icon-close" data-close-villager aria-label="Закрыть карточку жителя">✕</button>
-              </div>
-              <div class="villager-bars">
-                <span><b>Работа:</b> ${safe(selectedNpc.jobTitle)}</span>
-                <span><b>Занятие:</b> ${activityNames[selectedNpc.activity] ?? selectedNpc.activity}</span>
-                <span><b>Настроение:</b> ${selectedNpc.happiness}%</span>
-                <span style="color:#e5cfa0;margin-top:4px;font-family:inherit;font-style:italic;">«${safe(selectedNpc.rumor)}»</span>
-              </div>
-            </div>`
-          : ""
-      }
-      ${
-        needsBranchClose
-          ? `<div class="world-alert">
-              <span>Ответвление отремонтировано! Подойдите к столбу у жилых блоков или нажмите:</span>
-              <button type="button" class="primary-button" data-toggle-switch="branch">Включить ответвление</button>
-            </div>`
-          : ""
-      }
-      ${
-        session.shiftDiffs.length > 0 && state.completedShifts === 1
-          ? `<div class="world-toast">
-              <strong>Смена 2 началась:</strong> ${safe(session.shiftDiffs.slice(0, 3).join(" · "))}
-            </div>`
-          : ""
-      }
-    `
-        : ""
-    }
-  `;
-}
-
-function renderMissionBriefing(session: GameSession): string {
-  return `
-    <div class="modal-backdrop">
-      <section class="modal-dialog modal-briefing panel" role="dialog" aria-modal="true" aria-label="Миссия После шторма">
-        <p class="eyebrow">МИССИЯ · ПОСЛЕ ШТОРМА · 2 СМЕНЫ</p>
-        <h1>Посёлок ждёт электричества</h1>
-        <p class="intro-copy">
-          Шторм оборвал ответвление к двум жилым блокам. Вы — дежурный инженер.
-          Бегайте по посёлку (<strong>WASD</strong> или клик по земле), подходите к станциям, столовой и рубильникам, нажимайте <strong>E</strong> для настройки оборудования.
-          Ошибки в расчётах вызывают короткие замыкания и взрывы на объектах!
-        </p>
-        <div class="briefing-goals">
-          <div><span>Цель 1</span><strong>Починить и включить ответвление</strong></div>
-          <div><span>Цель 2</span><strong>Удержать воду ≥ 1,5 и комфорт ≥ 3</strong></div>
-          <div><span>Цель 3</span><strong>Накормить и порадовать жителей</strong></div>
-        </div>
-        <div class="preview-actions">
-          <button type="button" class="primary-button" data-screen="shift">
-            ${session.state.completedShifts === 0 ? "Выйти в посёлок (Смена 1) →" : "Продолжить смену →"}
-          </button>
-          <a class="secondary-button" href="./guide.html" target="_blank" rel="noopener">Памятка</a>
-        </div>
-      </section>
-    </div>
-  `;
+      `;
+    })
+    .join("");
 }
 
 export function renderResultOverlay(session: GameSession, world: WorldState): string {
-  const { state, history, learning } = session;
-  const status = getMissionStatus(state);
+  const { state, history } = session;
+  const cfg = getSessionConfig(session);
+  const status = getMissionStatus(state, cfg);
+  const latest = history[history.length - 1];
 
   const reasonLabels: Record<string, string> = {
-    "water-depleted": "запас воды полностью исчерпан",
-    "water-below-target": "запас воды на финише меньше целевого порога 1,5",
-    "comfort-too-low": "комфорт посёлка упал ниже критического минимума 2",
-    "comfort-below-target": "комфорт на финише меньше целевого уровня 3",
-    "fuel-depleted": "топливо полностью исчерпано",
-    "diesel-infeasible": "топлива недостаточно для минимального запуска дизель-генератора",
-    "branch-still-damaged": "ответвление к двум жилым блокам осталось оборванным",
-    "branch-disconnected": "ответвление не было подключено выключателем во второй смене",
-    "mission-succeeded": "ответвление восстановлено, вода, тепло и счастье жителей удержаны",
+    "water-depleted": "Запас воды полностью исчерпан — посёлок остался без водоснабжения.",
+    "water-below-target": "К финишу смены запас воды оказался ниже целевого порога 1,5.",
+    "comfort-too-low": "Комфорт в жилых домах рухнул ниже критического уровня.",
+    "comfort-below-target": "Комфорт жителей на финише оказался ниже целевого порога 3/5.",
+    "fuel-depleted": "Топливо дизель-генератора выгорело полностью.",
+    "diesel-infeasible": "Остатка топлива не хватает даже на минимальный пуск дизеля.",
+    "branch-still-damaged": "Ответвление к жилым блокам Б1–Б2 осталось оборванным.",
+    "branch-disconnected": `Ответвление Б1–Б2 не было подключено рубильником к концу Смены ${cfg.totalShifts}.`,
+    "resident-fatalities": "Во время аварии в энергосети или дефицита жизнеобеспечения погибли жители посёлка.",
+    "diesel-destroyed": "Дизель-генератор разрушен — автономное энергоснабжение посёлка невозможно.",
+    "grid-catastrophe": "Каскадная авария вывела энергосеть из строя.",
+    "mission-succeeded": "Ответвление восстановлено и запитано, вода, тепло и жители спасены!",
   };
 
-  const totalHints = Object.values(learning).reduce((s, l) => s + l.hintsUsed, 0);
-  const totalErrors = Object.values(learning).reduce((s, l) => s + l.errorCount, 0);
   const avgHappiness = getAverageVillageHappiness(world);
+  const aliveCount = world.npcs.filter((n) => n.alive).length;
+  const brokenList: string[] = [];
+  if (state.assets.dieselDamaged) brokenList.push("Дизель-генератор");
+  if (state.assets.substationDamaged) brokenList.push("Подстанция (силовая шина)");
+  if (state.assets.residentialDamaged) brokenList.push("Трансформатор жилого сектора");
+  if (state.assets.batteryDamaged) brokenList.push("Аккумуляторная батарея");
+  if (state.assets.pumpDamaged) brokenList.push("Насосная станция");
+  if (state.assets.workshopDamaged) brokenList.push("Производственный цех");
+  if (state.assets.branchDamaged) brokenList.push("Линия Б1–Б2");
+
+  const latestAccidents = latest?.result.accidents ?? [];
+  const latestTimeline = latest?.result.timeline ?? [];
+  const latestEval = latest?.result.evaluation;
+  const effPct = latestEval ? Math.round(latestEval.overallEfficiency * 100) : null;
+  const thrPct = latestEval ? Math.round(latestEval.survivalThreshold * 100) : null;
+
+  const evalScores = history
+    .map((h) => h.result.evaluation?.overallEfficiency)
+    .filter((v): v is number => v !== undefined);
+  const avgMissionEff =
+    evalScores.length > 0 ? evalScores.reduce((acc, v) => acc + v, 0) / evalScores.length : null;
+  const avgMissionPct = avgMissionEff !== null ? Math.round(avgMissionEff * 100) : null;
+  const missionGrade =
+    status.kind === "lost"
+      ? "F (Авария)"
+      : avgMissionPct === null
+        ? "—"
+        : avgMissionPct >= 95
+          ? "S (Эталон)"
+          : avgMissionPct >= 88
+            ? "A (Отлично)"
+            : avgMissionPct >= 78
+              ? "B (Устойчиво)"
+              : "C (На грани)";
 
   return `
     <div class="modal-backdrop">
-      <section class="modal-dialog panel" role="dialog" aria-modal="true" aria-label="Итоги смены">
+      <section class="modal-dialog panel" role="dialog" aria-modal="true" aria-label="Post-mortem разбор смены">
         <header class="modal-header">
           <div>
-            <p class="eyebrow">ОТЧЁТ ПОСЁЛКА · СМЕНА ${state.completedShifts} ИЗ ${MISSION_CONFIG.totalShifts}</p>
+            <p class="eyebrow">POST-MORTEM РАЗБОР · СМЕНА ${state.completedShifts} ИЗ ${cfg.totalShifts}</p>
             <h2>${
               status.kind === "won"
                 ? "Победа: свет вернулся во все дома!"
                 : status.kind === "lost"
-                  ? "Авария: электроснабжение сорвано"
-                  : "Смена завершена — посёлок переходит к следующей"
+                  ? "Катастрофа в посёлке: разбор аварии"
+                  : "Итоги смены — разбор последствий и расчётов"
             }</h2>
           </div>
           ${status.kind === "ongoing" ? `<button type="button" class="icon-close" data-screen="shift" aria-label="Продолжить">✕</button>` : ""}
         </header>
         <div class="modal-body report-panel">
-          <p class="intro-copy">${safe(status.reason ? reasonLabels[status.reason] ?? "" : "Жители и объекты получили новое состояние сети.")}</p>
+          <p class="intro-copy">${safe(status.reason ? reasonLabels[status.reason] ?? "" : "Симуляция цикла завершена. Ниже показана реальная цепочка событий и расхождения с алгоритмами.")}</p>
 
           <div class="report-summary">
-            <div><span>Ответвление</span><strong>${state.assets.branchDamaged ? "Обрыв" : session.switches.branch ? "Запитано" : "Выкл."}</strong></div>
-            <div><span>Вода</span><strong>${fmt(state.water)} (цель ≥ 1,5)</strong></div>
-            <div><span>Комфорт</span><strong>${state.comfort} / 5 (цель ≥ 3)</strong></div>
-            <div><span>Счастье жителей</span><strong>${avgHappiness}%</strong></div>
+            <div><span>Жители</span><strong class="${aliveCount < world.npcs.length ? "text-danger" : "text-ok"}">${aliveCount} / ${world.npcs.length} живы (${avgHappiness}%)</strong></div>
+            <div><span>Эффективность цикла</span><strong class="${latestEval ? (latestEval.survivedThreshold ? "text-ok" : "text-danger") : ""}">${latestEval ? `${effPct}% (порог ≥ ${thrPct}%)` : "—"}</strong></div>
+            <div><span>Ответвление Б1–Б2</span><strong>${state.assets.branchDamaged ? "Обрыв" : state.assets.switches.branch ? "Запитано" : "Выкл"}</strong></div>
+            <div><span>Вода / Комфорт</span><strong class="${state.water < 1.5 || state.comfort < 3 ? "text-danger" : ""}">${fmt(state.water)} / ${state.comfort} из 5</strong></div>
           </div>
+
+          ${
+            status.kind !== "ongoing" && avgMissionPct !== null
+              ? `<div class="rating-banner ${status.kind === "won" ? "is-won" : "is-lost"}">
+                  <div>
+                    <strong>Итоговый рейтинг миссии: ${safe(missionGrade)}</strong>
+                    <span>Сценарий «${safe(cfg.name)}» · Средняя эффективность: ${avgMissionPct}% · Индекс устойчивости: ${state.resilienceScore}</span>
+                  </div>
+                </div>`
+              : ""
+          }
+
+          ${
+            state.casualties.length > 0
+              ? `<div class="feedback-box fb-error">
+                  <div class="feedback-head"><strong>Потери среди жителей (${state.casualties.length})</strong></div>
+                  <ul class="feedback-details">
+                    ${state.casualties.map((c) => `<li><b>${safe(c.name)}</b> (Смена ${c.shiftNumber}): ${safe(c.cause)}</li>`).join("")}
+                  </ul>
+                </div>`
+              : ""
+          }
+
+          ${
+            latestAccidents.length > 0 || brokenList.length > 0
+              ? `<div class="feedback-box fb-warn">
+                  <div class="feedback-head"><strong>Аварии и повреждённые узлы (${brokenList.length > 0 ? safe(brokenList.join(", ")) : "сбои сети"})</strong></div>
+                  ${
+                    latestAccidents.length > 0
+                      ? `<ul class="feedback-details">${latestAccidents.map((a) => `<li>${safe(a)}</li>`).join("")}</ul>`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
+
+          ${
+            latestTimeline.length > 0
+              ? `<div class="subcard">
+                  <div class="subcard-head">
+                    <strong>Цепочка событий в мире · Смена ${latest?.shiftNumber ?? state.completedShifts}</strong>
+                    <span>Хронология последствий</span>
+                  </div>
+                  <div class="timeline-list">
+                    ${latestTimeline
+                      .map(
+                        (ev) => `<div class="timeline-item is-${ev.severity}">
+                          <strong>${safe(ev.title)}</strong>
+                          <span>${safe(ev.detail)}</span>
+                        </div>`,
+                      )
+                      .join("")}
+                  </div>
+                </div>`
+              : ""
+          }
 
           <div class="subcard">
             <div class="subcard-head">
-              <strong>Самостоятельность по методам</strong>
-              <span>Аварий/ошибок: ${totalErrors} · Подсказок: ${totalHints}</span>
+              <strong>Оценка эффективности и расхождения с алгоритмами · Смена ${latest?.shiftNumber ?? state.completedShifts}</strong>
+              <span>Скрытый эталон 01 → 02 → 03 → 04</span>
             </div>
-            <div class="report-summary">
-              <div><span>Ломаные</span><strong>попыток ${learning.diesel.attempts.length}, подсказок ${learning.diesel.hintsUsed}</strong></div>
-              <div><span>Лагранж</span><strong>попыток ${learning.lagrange.attempts.length}, подсказок ${learning.lagrange.hintsUsed}</strong></div>
-              <div><span>Симплекс</span><strong>попыток ${learning.simplex.attempts.length}, подсказок ${learning.simplex.hintsUsed}</strong></div>
-              <div><span>DP</span><strong>попыток ${learning.dp.attempts.length}, подсказок ${learning.dp.hintsUsed}</strong></div>
-            </div>
+            ${latest ? renderStationAuditSection(latest.auditTrail, latestEval) : "<p class='muted-small'>Нет данных аудита.</p>"}
           </div>
 
-          <div class="subcard">
-            <div class="subcard-head"><strong>Что изменилось после ваших решений · Хроника смен</strong><span>Связь 01 → 02 → 03 → 04</span></div>
-            ${history
-              .map(
-                (entry) => `
-              <div class="history-block">
-                <strong>Смена ${entry.shiftNumber} (устойчивость +${entry.result.resilienceGained}, комфорт ${entry.result.comfortBefore} → ${entry.result.comfortAfter})</strong>
-                <div class="causal-grid">
-                  <div><span class="causal-tag">01 Дизель и бюджет</span><span>${safe(entry.result.causalNotes[0] ?? "")} ${safe(entry.result.causalNotes[1] ?? "")}</span></div>
-                  <div><span class="causal-tag">02 Сеть → Вода и Цех</span><span>${safe(entry.result.causalNotes[2] ?? "")}</span></div>
-                  <div><span class="causal-tag">03 Цех (Симплекс)</span><span>${safe(entry.result.causalNotes[3] ?? "")}</span></div>
-                  <div><span class="causal-tag">04 Штаб (Беллман)</span><span>${safe(entry.result.causalNotes[4] ?? "")}</span></div>
-                </div>
-                ${entry.diffs.length > 0 ? `<ul class="compact-list">${entry.diffs.slice(4).map((d) => `<li>${safe(d)}</li>`).join("")}</ul>` : ""}
-              </div>`,
-              )
-              .join("")}
-          </div>
+          ${
+            history.length > 1
+              ? `<div class="subcard">
+                  <div class="subcard-head"><strong>Сводка по прошлым сменам</strong><span>Всего смен: ${history.length}</span></div>
+                  ${history
+                    .map(
+                      (entry) => `
+                    <div class="history-block">
+                      <strong>Смена ${entry.shiftNumber} (комфорт ${entry.result.comfortBefore} → ${entry.result.comfortAfter}, аварий: ${entry.result.accidents.length})</strong>
+                      <div class="causal-grid">
+                        <div><span class="causal-tag">01 Дизель и батарея</span><span>${safe(entry.result.causalNotes[0] ?? "")}</span></div>
+                        <div><span class="causal-tag">02 Сеть</span><span>${safe(entry.result.causalNotes[1] ?? "")} ${safe(entry.result.causalNotes[2] ?? "")}</span></div>
+                        <div><span class="causal-tag">03 Цех</span><span>${safe(entry.result.causalNotes[3] ?? "")}</span></div>
+                        <div><span class="causal-tag">04 Штаб</span><span>${safe(entry.result.causalNotes[4] ?? "")}</span></div>
+                      </div>
+                    </div>`,
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
 
           <div class="preview-actions">
             ${
               status.kind === "ongoing"
-                ? `<button type="button" class="primary-button" data-screen="shift">Продолжить в посёлке (Смена ${state.completedShifts + 1}) →</button>`
+                ? `<button type="button" class="primary-button" data-screen="shift">Перейти к Смене ${state.completedShifts + 1} →</button>`
                 : `<button type="button" class="primary-button" data-game-action="restart-mission">Пройти миссию заново</button>`
             }
           </div>
@@ -254,15 +269,4 @@ export function renderResultOverlay(session: GameSession, world: WorldState): st
       </section>
     </div>
   `;
-}
-
-export function renderOverlayLayer(
-  session: GameSession,
-  screen: Screen,
-  modal: ModalMode,
-  world: WorldState,
-): string {
-  if (screen === "mission") return renderMissionBriefing(session);
-  if (screen === "result") return renderResultOverlay(session, world);
-  return renderStationModal(session, modal);
 }

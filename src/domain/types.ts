@@ -2,7 +2,9 @@ export type LineSwitchId = "residential" | "branch" | "pump" | "workshop";
 
 export type LineSwitchSet = Record<LineSwitchId, boolean>;
 
-export type UpgradeId = "repair" | "inverter" | "battery";
+export type UpgradeId = "repair" | "inverter" | "battery" | "greenhouse" | "purifier";
+
+export type MissionProfileId = "campaign-4" | "drought-4" | "after-storm";
 
 export type RecoveryAction = UpgradeId | null;
 
@@ -10,7 +12,29 @@ export interface AssetSet {
   branchDamaged: boolean;
   inverterUpgraded: boolean;
   batteryExpanded: boolean;
+  greenhouseBuilt: boolean;
+  purifierBuilt: boolean;
+  dieselDamaged: boolean;
+  batteryDamaged: boolean;
+  pumpDamaged: boolean;
+  workshopDamaged: boolean;
+  residentialDamaged: boolean;
+  substationDamaged: boolean;
   switches: LineSwitchSet;
+}
+
+export type RepairableAssetKey =
+  | "batteryDamaged"
+  | "pumpDamaged"
+  | "workshopDamaged"
+  | "residentialDamaged"
+  | "substationDamaged";
+
+export interface ResidentCasualty {
+  id: string;
+  name: string;
+  cause: string;
+  shiftNumber: number;
 }
 
 export interface GridState {
@@ -26,6 +50,7 @@ export interface GridState {
   comfort: number;
   resilienceScore: number;
   assets: AssetSet;
+  casualties: readonly ResidentCasualty[];
 }
 
 export interface ShiftEvent {
@@ -98,11 +123,16 @@ export interface UpgradeDefinition {
   reward: number;
   solarBonus: number;
   batteryCapacityBonus: number;
+  waterBonus: number;
+  pumpYieldBonus: number;
+  workshopCapBonus: number;
+  cableMaxBonus: number;
 }
 
 export interface MissionConfig {
   id: string;
   name: string;
+  subtitle?: string;
   totalShifts: number;
   initialState: GridState;
   events: readonly ShiftEvent[];
@@ -154,6 +184,9 @@ export type MissionEndReason =
   | "diesel-infeasible"
   | "branch-still-damaged"
   | "branch-disconnected"
+  | "resident-fatalities"
+  | "diesel-destroyed"
+  | "grid-catastrophe"
   | "mission-succeeded";
 
 export interface MissionStatus {
@@ -185,6 +218,53 @@ export interface ProductionConstraintResult {
   satisfied: boolean;
 }
 
+export interface AlgorithmStepAudit {
+  station: "diesel" | "lagrange" | "simplex" | "dp";
+  stepLabel: string;
+  playerInput: string;
+  expectedLogic: string;
+  severity: "ok" | "suboptimal" | "error";
+  impactSummary: string;
+}
+
+export interface SimulationTimelineEvent {
+  progress: number;
+  severity: "info" | "warn" | "accident" | "fatal";
+  zoneId: string;
+  title: string;
+  detail: string;
+  residentId?: string;
+}
+
+export interface StationEfficiencyScore {
+  station: "diesel" | "lagrange" | "simplex" | "dp";
+  efficiency: number;
+  threshold: number;
+  passed: boolean;
+  playerMetric: string;
+  optimalMetric: string;
+  deficitSummary: string;
+}
+
+export interface ShiftEfficiencyEvaluation {
+  overallEfficiency: number;
+  survivalThreshold: number;
+  survivedThreshold: boolean;
+  stations: readonly StationEfficiencyScore[];
+}
+
+export interface ReferenceShiftOptima {
+  dieselOptimalX: number;
+  dieselOptimalCost: number;
+  dieselOptimalEnergy: number;
+  lagrangeOptimalUtility: number;
+  lagrangeOptimalAllocation: EnergyAllocation;
+  simplexOptimalValue: number;
+  simplexOptimalPlan: ProductionPlan;
+  dpOptimalValue: number | null;
+  dpOptimalAction: RecoveryAction;
+}
+
 export interface ShiftResult {
   shiftNumber: number;
   sourceStateKey: string;
@@ -210,5 +290,10 @@ export interface ShiftResult {
   recoveryAction: RecoveryAction;
   resilienceGained: number;
   causalNotes: string[];
+  accidents: string[];
+  damagedEquipment: string[];
+  casualtiesInShift: Array<{ id: string; name: string; cause: string }>;
+  timeline: SimulationTimelineEvent[];
+  evaluation?: ShiftEfficiencyEvaluation;
   nextState: GridState | null;
 }

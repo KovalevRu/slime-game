@@ -1,8 +1,14 @@
-import type { GridState, MissionConfig, ShiftEvent } from "./types.ts";
+import type { GridState, MissionConfig, MissionProfileId, ShiftEvent } from "./types.ts";
+
+export const FIELD_REPAIR_COST = {
+  cable: 0.3,
+  parts: 0.3,
+} as const;
 
 export const MISSION_CONFIG: MissionConfig = {
   id: "after-storm",
-  name: "После шторма",
+  name: "После шторма (2 смены)",
+  subtitle: "Быстрый базовый сценарий прототипа: 2 смены и восстановление линии Б1–Б2.",
   totalShifts: 2,
   initialState: {
     completedShifts: 0,
@@ -20,6 +26,14 @@ export const MISSION_CONFIG: MissionConfig = {
       branchDamaged: true,
       inverterUpgraded: false,
       batteryExpanded: false,
+      greenhouseBuilt: false,
+      purifierBuilt: false,
+      dieselDamaged: false,
+      batteryDamaged: false,
+      pumpDamaged: false,
+      workshopDamaged: false,
+      residentialDamaged: false,
+      substationDamaged: false,
       switches: {
         residential: true,
         branch: false,
@@ -27,6 +41,7 @@ export const MISSION_CONFIG: MissionConfig = {
         workshop: true,
       },
     },
+    casualties: [],
   },
   events: [
     {
@@ -105,6 +120,10 @@ export const MISSION_CONFIG: MissionConfig = {
       reward: 4,
       solarBonus: 0,
       batteryCapacityBonus: 0,
+      waterBonus: 0,
+      pumpYieldBonus: 0,
+      workshopCapBonus: 0,
+      cableMaxBonus: 0,
     },
     inverter: {
       id: "inverter",
@@ -115,6 +134,10 @@ export const MISSION_CONFIG: MissionConfig = {
       reward: 2,
       solarBonus: 0.5,
       batteryCapacityBonus: 0,
+      waterBonus: 0,
+      pumpYieldBonus: 0,
+      workshopCapBonus: 0,
+      cableMaxBonus: 0,
     },
     battery: {
       id: "battery",
@@ -125,10 +148,166 @@ export const MISSION_CONFIG: MissionConfig = {
       reward: 1,
       solarBonus: 0,
       batteryCapacityBonus: 1.0,
+      waterBonus: 0,
+      pumpYieldBonus: 0,
+      workshopCapBonus: 0,
+      cableMaxBonus: 0,
+    },
+    greenhouse: {
+      id: "greenhouse",
+      name: "Автономная теплица",
+      description: "Даёт +0,35 воды за счёт рециркуляции, повышает потолок цеха на +0,6 и выпуск кабеля на +0,3.",
+      cableCost: 0.6,
+      partsCost: 0.5,
+      reward: 3,
+      solarBonus: 0,
+      batteryCapacityBonus: 0,
+      waterBonus: 0.35,
+      pumpYieldBonus: 0,
+      workshopCapBonus: 0.6,
+      cableMaxBonus: 0.3,
+    },
+    purifier: {
+      id: "purifier",
+      name: "Водоочиститель",
+      description: "Даёт +0,45 чистой воды за смену и поднимает КПД водонасосной станции (+0,25 воды за кВт).",
+      cableCost: 0.5,
+      partsCost: 0.8,
+      reward: 3,
+      solarBonus: 0,
+      batteryCapacityBonus: 0,
+      waterBonus: 0.45,
+      pumpYieldBonus: 0.25,
+      workshopCapBonus: 0,
+      cableMaxBonus: 0,
     },
   },
   numericTolerance: 1e-7,
 } as const satisfies MissionConfig;
+
+const CAMPAIGN_4_CONFIG: MissionConfig = {
+  ...MISSION_CONFIG,
+  id: "campaign-4",
+  name: "Затяжной циклон (4 смены)",
+  subtitle: "Полная кампания на 4 смены с развитием теплицы, водоочистителя и нарастающим холодом.",
+  totalShifts: 4,
+  initialState: {
+    ...MISSION_CONFIG.initialState,
+    fuel: 2.8,
+    water: 3.2,
+    metal: 10,
+    components: 10,
+    batteryCharge: 0.6,
+  },
+  events: [
+    {
+      shiftNumber: 1,
+      title: "Смена 1 · После шторма",
+      weatherLabel: "Переменная облачность (солнце 1,6)",
+      description:
+        "Горизонт на 4 смены: восстановите линию Б1–Б2 и заложите инфраструктуру под похолодание.",
+      solarBase: 1.6,
+      waterDemand: 1.5,
+    },
+    {
+      shiftNumber: 2,
+      title: "Смена 2 · Сгущение циклона",
+      weatherLabel: "Плотная облачность (солнце 0,9)",
+      description:
+        "Солнечная выработка снижается до 0,9, спрос на воду растёт. Оптимально строить инвертор, теплицу или водоочиститель.",
+      solarBase: 0.9,
+      waterDemand: 1.6,
+    },
+    {
+      shiftNumber: 3,
+      title: "Смена 3 · Арктический шквал",
+      weatherLabel: "Снежный заряд (солнце 0,6)",
+      description:
+        "Холодный фронт: солнце всего 0,6, расход воды 1,8. Включайте построенные модули и берегите топливо на финал.",
+      solarBase: 0.6,
+      waterDemand: 1.8,
+    },
+    {
+      shiftNumber: 4,
+      title: "Смена 4 · Пик шторма",
+      weatherLabel: "Глубокая мгла (солнце 0,5)",
+      description:
+        "Финальная смена циклона: солнце падает до 0,5, расход воды 1,9. Удержите воду ≥ 1,5, комфорт ≥ 3 и питание Б1–Б2.",
+      solarBase: 0.5,
+      waterDemand: 1.9,
+    },
+  ],
+  availableUpgrades: ["repair", "inverter", "battery", "greenhouse", "purifier"],
+};
+
+const DROUGHT_4_CONFIG: MissionConfig = {
+  ...MISSION_CONFIG,
+  id: "drought-4",
+  name: "Водный кризис (4 смены)",
+  subtitle: "Сухой профиль с высоким расходом воды — критически важны Водоочиститель и Теплица.",
+  totalShifts: 4,
+  initialState: {
+    ...MISSION_CONFIG.initialState,
+    fuel: 3.1,
+    water: 3.5,
+    metal: 10,
+    components: 10,
+    batteryCharge: 0.8,
+  },
+  events: [
+    {
+      shiftNumber: 1,
+      title: "Смена 1 · Суховей",
+      weatherLabel: "Ясно, сухо (солнце 1,8 · вода −1,6)",
+      description:
+        "Солнца много (1,8), но пересыхание увеличивает испарение воды (1,6 за смену).",
+      solarBase: 1.8,
+      waterDemand: 1.6,
+    },
+    {
+      shiftNumber: 2,
+      title: "Смена 2 · Пыльная буря",
+      weatherLabel: "Пылевая завеса (солнце 1,2 · вода −1,7)",
+      description:
+        "Пыль режет солнечное поле до 1,2 и поднимает базовый расход воды до 1,7.",
+      solarBase: 1.2,
+      waterDemand: 1.7,
+    },
+    {
+      shiftNumber: 3,
+      title: "Смена 3 · Мелководье",
+      weatherLabel: "Засуха (солнце 1,0 · вода −1,8)",
+      description:
+        "Водозабор на грани (расход 1,8). Без Водоочистителя или высокого приоритета насосной не удержать баланс.",
+      solarBase: 1.0,
+      waterDemand: 1.8,
+    },
+    {
+      shiftNumber: 4,
+      title: "Смена 4 · Финал засухи",
+      weatherLabel: "Сухая мгла (солнце 0,9 · вода −1,9)",
+      description:
+        "Максимальный базовый расход воды 1,9. Продержитесь финальную смену и сохраните освещение в жилых блоках.",
+      solarBase: 0.9,
+      waterDemand: 1.9,
+    },
+  ],
+  availableUpgrades: ["repair", "inverter", "battery", "greenhouse", "purifier"],
+};
+
+export const DEFAULT_PROFILE_ID: MissionProfileId = "campaign-4";
+
+export const MISSION_PROFILES: Record<MissionProfileId, MissionConfig> = {
+  "campaign-4": CAMPAIGN_4_CONFIG,
+  "drought-4": DROUGHT_4_CONFIG,
+  "after-storm": MISSION_CONFIG,
+};
+
+export const MISSION_PROFILE_LIST: readonly MissionProfileId[] = ["campaign-4", "drought-4", "after-storm"];
+
+export function getMissionProfile(profileId: MissionProfileId = DEFAULT_PROFILE_ID): MissionConfig {
+  return MISSION_PROFILES[profileId] ?? CAMPAIGN_4_CONFIG;
+}
 
 export function createInitialGridState(config: MissionConfig = MISSION_CONFIG): GridState {
   return {
@@ -137,6 +316,7 @@ export function createInitialGridState(config: MissionConfig = MISSION_CONFIG): 
       ...config.initialState.assets,
       switches: { ...config.initialState.assets.switches },
     },
+    casualties: [...config.initialState.casualties],
   };
 }
 

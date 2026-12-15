@@ -6,6 +6,7 @@ import type {
   LineSwitchSet,
   MissionConfig,
   MissionStatus,
+  RepairableAssetKey,
 } from "./types.ts";
 
 export function getBatteryRateLimit(state: GridState, config: MissionConfig = MISSION_CONFIG): number {
@@ -49,13 +50,30 @@ export function getDieselInterval(
 export function getEnergyCaps(
   switches: LineSwitchSet,
   config: MissionConfig = MISSION_CONFIG,
+  state?: GridState,
 ): EnergyAllocation {
-  const [resCap, pumpCap, workshopCap] = config.lagrange.caps;
+  const [resCap, pumpCap, baseWorkshopCap] = config.lagrange.caps;
+  const workshopBonus = state?.assets.greenhouseBuilt ? config.upgrades.greenhouse.workshopCapBonus : 0;
   return {
     residential: switches.residential ? resCap : 0,
     pump: switches.pump ? pumpCap : 0,
-    workshop: switches.workshop ? workshopCap : 0,
+    workshop: switches.workshop ? baseWorkshopCap + workshopBonus : 0,
   };
+}
+
+export function getCableMaxLimit(state: GridState, config: MissionConfig = MISSION_CONFIG): number {
+  return config.production.cableMax + (state.assets.greenhouseBuilt ? config.upgrades.greenhouse.cableMaxBonus : 0);
+}
+
+export function getEffectivePumpYield(state: GridState, config: MissionConfig = MISSION_CONFIG): number {
+  return config.water.pumpYieldPerEnergy + (state.assets.purifierBuilt ? config.upgrades.purifier.pumpYieldBonus : 0);
+}
+
+export function getPassiveWaterBonus(state: GridState, config: MissionConfig = MISSION_CONFIG): number {
+  return (
+    (state.assets.greenhouseBuilt ? config.upgrades.greenhouse.waterBonus : 0) +
+    (state.assets.purifierBuilt ? config.upgrades.purifier.waterBonus : 0)
+  );
 }
 
 export function getMissionStatus(
@@ -63,6 +81,8 @@ export function getMissionStatus(
   config: MissionConfig = MISSION_CONFIG,
 ): MissionStatus {
   const tol = config.numericTolerance;
+  if (state.casualties.length > 0) return { kind: "lost", reason: "resident-fatalities" };
+  if (state.assets.dieselDamaged) return { kind: "lost", reason: "diesel-destroyed" };
   if (state.water <= tol) return { kind: "lost", reason: "water-depleted" };
   if (state.fuel < -tol) return { kind: "lost", reason: "fuel-depleted" };
   if (state.comfort < config.comfort.minimumOngoing) return { kind: "lost", reason: "comfort-too-low" };
@@ -91,6 +111,7 @@ export function cloneGridState(state: GridState): GridState {
       ...state.assets,
       switches: { ...state.assets.switches },
     },
+    casualties: state.casualties.map((c) => ({ ...c })),
   };
 }
 
@@ -111,9 +132,37 @@ export function getStateKey(state: GridState): string {
     Number(state.assets.branchDamaged),
     Number(state.assets.inverterUpgraded),
     Number(state.assets.batteryExpanded),
+    Number(state.assets.greenhouseBuilt),
+    Number(state.assets.purifierBuilt),
+    Number(state.assets.dieselDamaged),
+    Number(state.assets.batteryDamaged),
+    Number(state.assets.pumpDamaged),
+    Number(state.assets.workshopDamaged),
+    Number(state.assets.residentialDamaged),
+    Number(state.assets.substationDamaged),
     Number(state.assets.switches.residential),
     Number(state.assets.switches.branch),
     Number(state.assets.switches.pump),
     Number(state.assets.switches.workshop),
+    state.casualties.length,
   ].join("|");
+}
+
+export const REPAIRABLE_ASSET_LABELS: Record<RepairableAssetKey, string> = {
+  residentialDamaged: "Трансформатор жилья",
+  pumpDamaged: "Насосная станция",
+  workshopDamaged: "Станки цеха",
+  batteryDamaged: "Аккумуляторная батарея",
+  substationDamaged: "Шина подстанции",
+};
+
+export function getDamagedAssetKeys(state: GridState): RepairableAssetKey[] {
+  const order: RepairableAssetKey[] = [
+    "substationDamaged",
+    "residentialDamaged",
+    "pumpDamaged",
+    "workshopDamaged",
+    "batteryDamaged",
+  ];
+  return order.filter((key) => state.assets[key]);
 }

@@ -289,7 +289,7 @@ function drawBuilding(
   snapshot: WorldSnapshot,
   world: WorldState,
 ): void {
-  const { state, switches, batteryMode, craftProgress, allocation, overloaded, dieselLoad, pressureLambda } = snapshot;
+  const { state, switches, batteryMode, craftProgress, allocation, overloaded, dieselLoad } = snapshot;
   const x = zone.x - zone.w / 2;
   const y = zone.y - zone.h / 2;
   const isHovered = zone.station !== null && world.hoveredZoneId === zone.id;
@@ -304,51 +304,98 @@ function drawBuilding(
   let badgeColor = "#e8dfc8";
 
   if (zone.id === "diesel") {
-    border = state.fuel > 0.01 ? "#88ab6e" : "#d96245";
-    roofFill = "#40392e";
-    statusBadge = state.fuel > 0.01 ? `x=${dieselLoad.toFixed(2)} · 01 Ломаные` : "НЕТ ТОПЛИВА";
+    const fault = world.faultZones.diesel;
+    if (state.assets.dieselDamaged || fault === "fire" || fault === "broken") {
+      border = "#e85438";
+      roofFill = "#4a221c";
+      statusBadge = state.assets.dieselDamaged ? "ВЗОРВАН" : "ПЕРЕГРЕВ!";
+      badgeColor = "#ffb8a6";
+    } else {
+      border = state.fuel > 0.01 ? "#88ab6e" : "#d96245";
+      roofFill = "#40392e";
+      statusBadge = state.fuel > 0.01 ? `x=${dieselLoad.toFixed(2)} · 01 Ломаные` : "НЕТ ТОПЛИВА";
+    }
   } else if (zone.id === "solar") {
     border = "#6990a3";
     roofFill = "#2b3338";
-    statusBadge = `+${getSolarEnergy(state).toFixed(1)}${state.assets.inverterUpgraded ? " инв+" : ""}`;
+    const sVal = snapshot.solarEnergy ?? getSolarEnergy(state);
+    statusBadge = `+${sVal.toFixed(2)}${state.assets.inverterUpgraded ? " инв+" : ""}`;
   } else if (zone.id === "battery") {
-    border = batteryMode === "charge" ? "#84ab67" : batteryMode === "discharge" ? "#e2a743" : "#6e6858";
-    roofFill = "#323029";
-    statusBadge = `${state.batteryCharge.toFixed(2)}/${state.batteryCapacity.toFixed(1)}`;
+    if (state.assets.batteryDamaged || world.faultZones.battery) {
+      border = "#e85438";
+      roofFill = "#47241d";
+      statusBadge = "ПРОБОЙ БАТАРЕИ";
+      badgeColor = "#ffb8a6";
+    } else {
+      border = batteryMode === "charge" ? "#84ab67" : batteryMode === "discharge" ? "#e2a743" : "#6e6858";
+      roofFill = "#323029";
+      statusBadge = `${state.batteryCharge.toFixed(2)}/${state.batteryCapacity.toFixed(1)}`;
+    }
   } else if (zone.id === "canteen") {
     border = "#6b6254";
     roofFill = "#473729";
     statusBadge = "Жилая зона";
     badgeColor = "#c8bea8";
   } else if (zone.id === "substation") {
-    border = overloaded ? "#e86343" : "#d99d3b";
-    roofFill = overloaded ? "#45241e" : "#38342b";
-    statusBadge = overloaded ? `Дефицит бюджета!` : `λ=${pressureLambda.toFixed(2)} · 02 ККТ`;
-    if (overloaded) badgeColor = "#ffb8a6";
+    const hasFault = overloaded || world.blackout || state.assets.substationDamaged || Boolean(world.faultZones.substation);
+    border = hasFault ? "#e86343" : "#d99d3b";
+    roofFill = hasFault ? "#45241e" : "#38342b";
+    statusBadge = world.blackout
+      ? "БЛЭКАУТ!"
+      : world.faultZones.substation === "fire"
+        ? "ТРАНСФОРМАТОР ГОРИТ!"
+        : state.assets.substationDamaged
+          ? "ШИНА ПОВРЕЖДЕНА"
+          : overloaded
+            ? "ПЕРЕГРУЗКА!"
+            : "02 ККТ · Подстанция";
+    if (hasFault) badgeColor = "#ffb8a6";
   } else if (zone.id === "residential") {
     const pwr = allocation.residential;
-    const on = switches.residential;
-    border = !on ? "#635e54" : pwr < 3 ? "#d99d3b" : "#84ab67";
-    roofFill = !on ? "#2b2823" : "#3a4031";
-    statusBadge = !on ? "Отключён" : `Свет ${pwr.toFixed(2)} кВт`;
-    badgeColor = !on ? "#aba292" : pwr < 3 ? "#f5cf87" : "#d5ebc4";
+    const on = switches.residential && !world.blackout;
+    const trBroken = state.assets.residentialDamaged;
+    border = trBroken ? "#e85438" : !on ? "#635e54" : pwr < 3 ? "#d99d3b" : "#84ab67";
+    roofFill = trBroken ? "#45241e" : !on ? "#2b2823" : "#3a4031";
+    statusBadge = world.blackout
+      ? "ОБЕСТОЧЕНО"
+      : trBroken
+        ? "ТРАНСФОРМ. СГОРЕЛ"
+        : !on
+          ? "Отключён"
+          : `Свет ${pwr.toFixed(2)} кВт`;
+    badgeColor = trBroken || !on ? "#ffbeb0" : pwr < 3 ? "#f5cf87" : "#d5ebc4";
   } else if (zone.id === "pump") {
-    const on = switches.pump;
-    border = !on ? "#635e54" : "#5e93a8";
-    roofFill = "#2a373d";
-    statusBadge = !on ? "Насос выкл" : `Вода ${state.water.toFixed(2)}`;
+    const on = switches.pump && !state.assets.pumpDamaged && !world.blackout;
+    if (state.assets.pumpDamaged || world.faultZones.pump === "broken") {
+      border = "#e85438";
+      roofFill = "#45241e";
+      statusBadge = "НАСОС СГОРЕЛ";
+      badgeColor = "#ffb8a6";
+    } else {
+      border = !on ? "#635e54" : "#5e93a8";
+      roofFill = "#2a373d";
+      statusBadge = !on ? "Насос остановлен" : `Вода ${state.water.toFixed(2)}`;
+    }
   } else if (zone.id === "workshop") {
-    const on = switches.workshop;
-    border = !on ? "#635e54" : craftProgress !== null ? "#84ab67" : "#d99d3b";
-    roofFill = "#3b3229";
-    statusBadge = !on ? "Остановлена" : craftProgress !== null ? "План задан · 03" : "03 Симплекс";
+    const on = switches.workshop && !state.assets.workshopDamaged && !world.blackout;
+    if (state.assets.workshopDamaged || world.faultZones.workshop) {
+      border = "#e85438";
+      roofFill = "#45241e";
+      statusBadge = "СТАНОК СЛОМАН";
+      badgeColor = "#ffb8a6";
+    } else {
+      border = !on ? "#635e54" : craftProgress !== null ? "#84ab67" : "#d99d3b";
+      roofFill = "#3b3229";
+      statusBadge = !on ? "Остановлена" : craftProgress !== null ? "План задан · 03" : "03 Симплекс";
+    }
   } else if (zone.id === "blocks") {
     const damaged = state.assets.branchDamaged;
-    const powered = !damaged && switches.branch && switches.residential && allocation.residential >= 3;
-    border = damaged ? "#d45c43" : powered ? "#84ab67" : "#d99d3b";
-    roofFill = damaged ? "#422722" : powered ? "#3a4031" : "#3d3323";
-    statusBadge = damaged ? "ОБРЫВ ЛИНИИ" : powered ? "Свет есть!" : "Рубильник выкл";
-    badgeColor = damaged ? "#ffbeb0" : powered ? "#d5ebc4" : "#f5cf87";
+    const shorted = world.faultZones.blocks === "short";
+    const powered = !damaged && !world.blackout && switches.branch && switches.residential && allocation.residential >= 3;
+    border = shorted || damaged ? "#d45c43" : powered ? "#84ab67" : "#d99d3b";
+    roofFill = shorted || damaged ? "#422722" : powered ? "#3a4031" : "#3d3323";
+    statusBadge = shorted ? "КОРОТКОЕ ЗАМЫКАНИЕ" : damaged ? "ОБРЫВ ЛИНИИ" : world.blackout ? "БЛЭКАУТ" : powered ? "Свет есть!" : "Рубильник выкл";
+    badgeColor = shorted || damaged || world.blackout ? "#ffbeb0" : powered ? "#d5ebc4" : "#f5cf87";
   } else if (zone.id === "depot") {
     border = state.cable >= 1 && state.parts >= 0.5 ? "#84ab67" : "#786e5c";
     roofFill = "#383229";
@@ -429,9 +476,10 @@ function drawBuilding(
     }
   } else if (zone.id === "residential" || zone.id === "blocks") {
     const lit =
-      zone.id === "residential"
+      !world.blackout &&
+      (zone.id === "residential"
         ? switches.residential && allocation.residential >= 2.5
-        : !state.assets.branchDamaged && switches.branch && switches.residential;
+        : !state.assets.branchDamaged && switches.branch && switches.residential);
     for (let i = 0; i < 2; i += 1) {
       const hx = x + 18 + i * 80;
       const hy = y + 14;
@@ -504,7 +552,35 @@ function drawBuilding(
 }
 
 function drawNpcSprite(ctx: CanvasRenderingContext2D, npc: NpcEntity, selected: boolean): void {
-  const { x, y, facing, walkCycle, color, hatColor, hairColor, name, carryItem, happiness } = npc;
+  const { x, y, facing, walkCycle, color, hatColor, hairColor, name, carryItem, happiness, alive } = npc;
+  if (!alive) {
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.beginPath();
+    ctx.ellipse(x, y + 6, 18, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#5a544d";
+    drawRoundedRect(ctx, x - 14, y - 3, 24, 12, 5);
+    ctx.fill();
+    ctx.fillStyle = "#c9b59d";
+    ctx.beginPath();
+    ctx.arc(x - 14, y + 3, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#e85438";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(x - 5, y - 16);
+    ctx.lineTo(x + 5, y - 6);
+    ctx.moveTo(x + 5, y - 16);
+    ctx.lineTo(x - 5, y - 6);
+    ctx.stroke();
+    ctx.fillStyle = "#ffcabf";
+    ctx.font = "bold 10px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(`✝ ${name}`, x, y - 22);
+    ctx.restore();
+    return;
+  }
   const bob = Math.abs(Math.sin(walkCycle)) * 2.5;
   const stride = Math.sin(walkCycle) * 5;
   const armSwing = Math.cos(walkCycle) * 4;
@@ -611,7 +687,9 @@ function isSlotBuilt(slot: BuildSlot, snapshot: WorldSnapshot): boolean {
   const { assets } = snapshot.state;
   if (slot.id === "repair") return !assets.branchDamaged;
   if (slot.id === "inverter") return assets.inverterUpgraded;
-  return assets.batteryExpanded;
+  if (slot.id === "battery") return assets.batteryExpanded;
+  if (slot.id === "greenhouse") return assets.greenhouseBuilt;
+  return assets.purifierBuilt;
 }
 
 function drawBuildSlots(ctx: CanvasRenderingContext2D, snapshot: WorldSnapshot, world: WorldState): void {
@@ -667,6 +745,27 @@ function drawBuildSlots(ctx: CanvasRenderingContext2D, snapshot: WorldSnapshot, 
         for (let i = 0; i < 4; i += 1) {
           ctx.fillStyle = built ? "#7ca85f" : "#d99d3b";
           ctx.fillRect(x + 16 + i * 26, y + 12, 18, 20);
+        }
+      } else if (slot.id === "greenhouse") {
+        ctx.fillStyle = built ? "#2e5734" : "#3a452b";
+        ctx.strokeStyle = "#95d18c";
+        ctx.lineWidth = 1.5;
+        drawRoundedRect(ctx, x + 14, y + 8, slot.w - 28, 28, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#8fd47e";
+        for (let i = 0; i < 3; i += 1) {
+          ctx.fillRect(x + 24 + i * 32, y + 16, 18, 12);
+        }
+      } else if (slot.id === "purifier") {
+        ctx.fillStyle = "#264e66";
+        ctx.strokeStyle = "#8bc5e0";
+        ctx.lineWidth = 1.6;
+        for (let i = 0; i < 2; i += 1) {
+          ctx.beginPath();
+          ctx.arc(x + 42 + i * 50, y + 22, 13, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
         }
       } else {
         ctx.strokeStyle = "#d9c298";
@@ -779,15 +878,17 @@ export function renderWorldCanvas(
 ): void {
   const event = getShiftEvent(Math.min(snapshot.state.completedShifts, 1));
   const { allocation, switches } = snapshot;
-  const residentialPowered = switches.residential && allocation.residential >= 2.5;
+  const residentialPowered = !world.blackout && switches.residential && allocation.residential >= 2.5;
 
   ctx.save();
   ctx.clearRect(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
   ctx.fillStyle = "#141310";
   ctx.fillRect(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
 
+  const shakeX = world.screenShake > 0 ? (Math.random() - 0.5) * world.screenShake : 0;
+  const shakeY = world.screenShake > 0 ? (Math.random() - 0.5) * world.screenShake : 0;
   ctx.scale(world.camera.zoom, world.camera.zoom);
-  ctx.translate(-world.camera.x, -world.camera.y);
+  ctx.translate(-world.camera.x + shakeX, -world.camera.y + shakeY);
 
   drawTerrainAndRiver(ctx, event.shiftNumber, world.time);
   drawCables(ctx, snapshot, world.time);
@@ -835,7 +936,7 @@ export function renderWorldCanvas(
   ctx.restore();
 
   // Weather atmospheric tint
-  const stormShade = event.shiftNumber >= 2 ? 0.2 : 0.08;
+  const stormShade = world.blackout ? 0.42 : event.shiftNumber >= 2 ? 0.2 : 0.08;
   ctx.fillStyle = `rgba(10, 14, 18, ${stormShade})`;
   ctx.fillRect(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
   if (world.lightningAlpha > 0.01) {

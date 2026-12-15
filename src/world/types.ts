@@ -61,6 +61,8 @@ export interface NpcEntity {
   role: NpcRole;
   activity: NpcActivity;
   happiness: number;
+  alive: boolean;
+  causeOfDeath: string | null;
   x: number;
   y: number;
   waypoints: readonly Vec2[];
@@ -88,7 +90,7 @@ export interface Particle {
   maxLife: number;
   size: number;
   color: string;
-  kind: "smoke" | "spark" | "water" | "rain" | "steam" | "ripple";
+  kind: "smoke" | "spark" | "water" | "rain" | "steam" | "ripple" | "fire";
 }
 
 export interface FloatingCallout {
@@ -108,6 +110,7 @@ export interface WorldSnapshot {
   state: GridState;
   switches: LineSwitchSet;
   dieselLoad: number;
+  solarEnergy?: number;
   batteryMode: "charge" | "discharge" | "reserve";
   pressureLambda: number;
   allocation: EnergyAllocation;
@@ -117,6 +120,8 @@ export interface WorldSnapshot {
   placedUpgrade: UpgradeId | null;
 }
 
+export type FaultKind = "overheat" | "fire" | "short" | "blackout" | "broken";
+
 export interface WorldState {
   time: number;
   shiftClock: number;
@@ -124,6 +129,9 @@ export interface WorldState {
   npcs: NpcEntity[];
   particles: Particle[];
   callouts: FloatingCallout[];
+  faultZones: Partial<Record<string, FaultKind>>;
+  screenShake: number;
+  blackout: boolean;
   selectedNpcId: string | null;
   hoveredZoneId: string | null;
   hoveredPoleId: LineSwitchId | null;

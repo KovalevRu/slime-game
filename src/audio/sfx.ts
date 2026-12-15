@@ -224,3 +224,28 @@ export function playSuccessSound(): void {
     osc.stop(now + idx * 0.07 + 0.28);
   });
 }
+
+export function playExplosionSound(): void {
+  if (muted) return;
+  const c = ensureContext();
+  if (!c) return;
+  const now = c.currentTime;
+  const dur = 0.45;
+  const bufSize = Math.floor(c.sampleRate * dur);
+  const buf = c.createBuffer(1, bufSize, c.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < bufSize; i += 1) {
+    data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufSize * 0.28));
+  }
+  const src = c.createBufferSource();
+  src.buffer = buf;
+  const lp = c.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.setValueAtTime(340, now);
+  lp.frequency.exponentialRampToValueAtTime(70, now + dur);
+  const gain = c.createGain();
+  gain.gain.setValueAtTime(0.28, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+  src.connect(lp).connect(gain).connect(c.destination);
+  src.start(now);
+}

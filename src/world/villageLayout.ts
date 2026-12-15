@@ -155,6 +155,35 @@ export const BUILD_SLOTS: readonly BuildSlot[] = [
     ],
     npcVisitPoint: { x: 485, y: 780 },
   },
+  {
+    id: "greenhouse",
+    title: "Площадка теплицы",
+    shortLabel: "Теплица +цех/+вода",
+    x: 645,
+    y: 930,
+    w: 138,
+    h: 68,
+    cablePoints: [
+      { x: 645, y: 896 },
+      { x: 645, y: 760 },
+      { x: 645, y: 638 },
+    ],
+    npcVisitPoint: { x: 645, y: 850 },
+  },
+  {
+    id: "purifier",
+    title: "Площадка водоочистки",
+    shortLabel: "Водоочиститель",
+    x: 1435,
+    y: 755,
+    w: 138,
+    h: 68,
+    cablePoints: [
+      { x: 1435, y: 721 },
+      { x: 1435, y: 649 },
+    ],
+    npcVisitPoint: { x: 1345, y: 755 },
+  },
 ];
 
 export const CABLE_PATHS: readonly {

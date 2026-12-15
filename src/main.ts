@@ -1,6 +1,6 @@
 import "./styles.css";
 import {
-  playEngineProbeSound,
+  playExplosionSound,
   playSparkSound,
   playSuccessSound,
   playSwitchSound,
@@ -9,50 +9,40 @@ import {
   toggleAudioMute,
 } from "./audio/sfx.ts";
 import {
-  applyLagrangeWheel,
   applySuboptimalDiesel,
-  chooseNightWorkOrder,
-  clearShiftPreview,
-  collectShiftDecisions,
-  commitCurrentShift,
+  commitShiftSimulation,
   confirmDpSetup,
   confirmSimplexSetup,
   createGameSession,
-  previewCurrentShift,
-  probeDieselThrottle,
-  requestStationHint,
+  prepareShiftSimulation,
+  repairDamagedAsset,
   resetCurrentStation,
-  selectDieselPointDraft,
   selectRecoveryAction,
-  selectSimplexCellDraft,
   setActiveStation,
-  setBatteryDelta,
-  setDraftLambda,
-  setLagrangeAllocationDirect,
-  startWorkshopCraft,
-  stepWorkshopBottleneck,
+  skipDpToChoice,
+  submitBatteryDelta,
   submitDieselParameters,
   submitDieselSample,
   submitDpRow,
+  submitLagrangeDirect,
   submitLagrangeStep,
   submitProductionPlan,
   submitSimplexPivot,
   toggleLineSwitch,
+  triggerDynamicSurge,
   type GameSession,
+  type PreparedShiftSimulation,
   type StationId,
 } from "./app/session.ts";
-import { MISSION_CONFIG } from "./domain/mission.ts";
-import { getDieselInterval, getEnergyCaps, getMissionStatus } from "./domain/model.ts";
-import type { LineSwitchId, RecoveryAction, UpgradeId } from "./domain/types.ts";
+import type { LineSwitchId, MissionProfileId, RepairableAssetKey, SimulationTimelineEvent, UpgradeId } from "./domain/types.ts";
 import type { LearningFeedback } from "./learning/index.ts";
-import { dieselCost } from "./algorithms/index.ts";
 import {
   renderDispatcherHud,
   renderDispatcherOverlay,
   type DispatcherScreen,
   type TimeSpeed,
 } from "./ui/liveHud.ts";
-import type { ModalMode, StationUiMode } from "./ui/stations.ts";
+import type { ModalMode } from "./ui/stations.ts";
 import { renderWorldCanvas } from "./world/renderer.ts";
 import {
   addFloatingCallout,
@@ -61,10 +51,11 @@ import {
   panCameraBy,
   screenToWorld,
   setOverviewCamera,
+  triggerAccidentBurst,
   updateLiveWorld,
   zoomCameraAt,
 } from "./world/simulation.ts";
-import { VIEW_HEIGHT, VIEW_WIDTH, type InputState } from "./world/types.ts";
+import { VIEW_HEIGHT, VIEW_WIDTH, type InputState, type WorldSnapshot } from "./world/types.ts";
 import { BUILD_SLOTS, BUILDING_ZONES, SWITCH_POLES } from "./world/villageLayout.ts";
 import { buildWorldSnapshot } from "./world/worldHooks.ts";
 
@@ -84,24 +75,38 @@ const ctx = canvas.getContext("2d")!;
 const hudLayer = document.querySelector<HTMLElement>("#hud-layer")!;
 const overlayLayer = document.querySelector<HTMLElement>("#overlay-layer")!;
 
+interface ShiftPlaybackState {
+  prepared: PreparedShiftSimulation;
+  elapsed: number;
+  duration: number;
+  finishWait: number;
+  firedIndices: Set<number>;
+  dieselDamaged: boolean;
+  batteryDamaged: boolean;
+  pumpDamaged: boolean;
+  workshopDamaged: boolean;
+  residentialDamaged: boolean;
+  substationDamaged: boolean;
+  branchShorted: boolean;
+}
+
 let session: GameSession = createGameSession();
 let world = createWorldState();
 let screen: DispatcherScreen = "start";
 let activeModal: ModalMode = null;
+let tutorialOpen = false;
+let tutorialStep = 0;
 let timeSpeed: TimeSpeed = 1;
-let tasksExpanded = true;
 let craftAnimProgress = 0;
 let placingUpgrade: UpgradeId | null = null;
 let placedUpgrade: UpgradeId | null = null;
+let activePlayback: ShiftPlaybackState | null = null;
+let hudPointerActive = false;
+let lastPointerUpMs = 0;
+let lastHudHtml = "";
+let lastOverlayHtml = "";
 
 let stationFeedbacks: Partial<Record<StationId, LearningFeedback>> = {};
-
-const stationModes: Record<StationId, StationUiMode> = {
-  diesel: "interactive",
-  lagrange: "interactive",
-  simplex: "interactive",
-  dp: "interactive",
-};
 
 const input: InputState = { keys: new Set<string>() };
 
@@ -113,48 +118,250 @@ function syncStationFeedback(station: StationId = session.activeStation): void {
   stationFeedbacks[station] = session.lastFeedback;
 }
 
+function getCurrentSnapshot(): WorldSnapshot {
+  if (screen === "simulating" && activePlayback) {
+    const pb = activePlayback;
+    const progress = Math.min(1, pb.elapsed / pb.duration);
+    const next = pb.prepared.result.nextState ?? session.state;
+    const lerp = (a: number, b: number) => a + (b - a) * progress;
+    const dec = pb.prepared.decisions;
+    return {
+      state: {
+        ...session.state,
+        fuel: lerp(session.state.fuel, next.fuel),
+        water: lerp(session.state.water, next.water),
+        batteryCharge: lerp(session.state.batteryCharge, next.batteryCharge),
+        comfort: Math.round(lerp(session.state.comfort, next.comfort)),
+        assets: {
+          ...session.state.assets,
+          dieselDamaged: pb.dieselDamaged,
+          batteryDamaged: pb.batteryDamaged,
+          pumpDamaged: pb.pumpDamaged,
+          workshopDamaged: pb.workshopDamaged,
+          residentialDamaged: pb.residentialDamaged,
+          substationDamaged: pb.substationDamaged,
+          switches: {
+            ...dec.switches,
+            branch: pb.branchShorted ? false : dec.switches.branch,
+          },
+        },
+      },
+      switches: {
+        ...dec.switches,
+        branch: pb.branchShorted ? false : dec.switches.branch,
+      },
+      dieselLoad: dec.dieselLoad,
+      solarEnergy: pb.prepared.result.solarEnergy,
+      batteryMode:
+        dec.batteryDelta > 0.01 ? "charge" : dec.batteryDelta < -0.01 ? "discharge" : "reserve",
+      pressureLambda: 1,
+      allocation: dec.energy,
+      overloaded:
+        dec.energy.residential + dec.energy.pump + dec.energy.workshop >
+        pb.prepared.result.energyBudget + 0.01,
+      craftProgress: dec.production.cable + dec.production.parts > 0 ? progress : null,
+      placingUpgrade: null,
+      placedUpgrade,
+    };
+  }
+  return buildWorldSnapshot(session, getCraftProgress(), placingUpgrade, placedUpgrade);
+}
+
+function getSimProgress(): number {
+  if (!activePlayback) return 0;
+  return Math.min(1, activePlayback.elapsed / activePlayback.duration);
+}
+
+function applyHudHtml(html: string): void {
+  if (html === lastHudHtml) return;
+  lastHudHtml = html;
+  hudLayer.innerHTML = html;
+}
+
+function applyOverlayHtml(html: string): void {
+  if (html === lastOverlayHtml) return;
+  lastOverlayHtml = html;
+  overlayLayer.innerHTML = html;
+}
+
 function renderUi(): void {
-  const snapshot = buildWorldSnapshot(session, getCraftProgress(), placingUpgrade, placedUpgrade);
-  hudLayer.innerHTML = renderDispatcherHud(session, world, snapshot, screen, timeSpeed, tasksExpanded);
-  overlayLayer.innerHTML = renderDispatcherOverlay(
-    session,
-    world,
-    screen,
-    activeModal,
-    stationModes,
-    stationFeedbacks,
-    placedUpgrade,
+  const snapshot = getCurrentSnapshot();
+  hudTickAccum = 0;
+  applyHudHtml(
+    renderDispatcherHud(
+      session,
+      world,
+      snapshot,
+      screen,
+      timeSpeed,
+      getSimProgress(),
+    ),
+  );
+  applyOverlayHtml(
+    renderDispatcherOverlay(
+      session,
+      world,
+      screen,
+      activeModal,
+      stationFeedbacks,
+      placedUpgrade,
+      tutorialOpen,
+      tutorialStep,
+    ),
   );
 }
 
+function firePlaybackEvent(ev: SimulationTimelineEvent, pb: ShiftPlaybackState): void {
+  const zone = BUILDING_ZONES.find((z) => z.id === ev.zoneId);
+  const pole = ev.zoneId === "blocks" ? SWITCH_POLES.find((p) => p.id === "branch") : null;
+  const x = zone?.x ?? pole?.x ?? 800;
+  const y = zone?.y ?? pole?.y ?? 550;
+
+  if (ev.severity === "fatal") {
+    playExplosionSound();
+    triggerAccidentBurst(world, x, y, "explosion");
+    world.faultZones[ev.zoneId] = "fire";
+    addFloatingCallout(world, x, y - 48, ev.title, "#ff9985");
+  } else if (ev.severity === "accident") {
+    if (ev.title.includes("КЗ") || ev.title.includes("Пробой")) {
+      playSparkSound();
+      triggerAccidentBurst(world, pole?.x ?? x, pole?.y ?? y, "short");
+      world.faultZones[ev.zoneId] = "short";
+    } else {
+      playExplosionSound();
+      triggerAccidentBurst(world, x, y, "fire");
+      world.faultZones[ev.zoneId] = ev.zoneId === "pump" || ev.zoneId === "workshop" ? "broken" : "fire";
+    }
+    addFloatingCallout(world, x, y - 42, ev.title, "#ffbe80");
+  } else if (ev.severity === "warn") {
+    playSparkSound();
+    world.faultZones[ev.zoneId] = "overheat";
+    addFloatingCallout(world, x, y - 36, ev.title, "#f5cf87");
+  } else {
+    playSuccessSound();
+    addFloatingCallout(world, x, y - 36, ev.title, "#d5ebc4");
+  }
+
+  if (ev.title.includes("трансформатор") || ev.title.includes("Перегрузка линии")) {
+    world.faultZones.substation = "fire";
+    const subZone = BUILDING_ZONES.find((z) => z.id === "substation");
+    if (subZone) {
+      triggerAccidentBurst(world, subZone.x, subZone.y, "fire");
+    }
+  }
+  if (ev.zoneId === "diesel" && (ev.severity === "fatal" || ev.title.includes("взрыв"))) {
+    pb.dieselDamaged = true;
+  }
+  if (ev.zoneId === "battery" && ev.severity === "accident") {
+    pb.batteryDamaged = true;
+  }
+  if (ev.zoneId === "pump" && ev.title.includes("Перегрузка")) {
+    pb.pumpDamaged = true;
+  }
+  if (ev.zoneId === "residential" && ev.title.includes("Перегрузка")) {
+    pb.residentialDamaged = true;
+  }
+  if (ev.zoneId === "substation" && ev.title.includes("БЛЭКАУТ")) {
+    pb.substationDamaged = true;
+  }
+  if (ev.zoneId === "workshop" && ev.severity !== "info") {
+    pb.workshopDamaged = true;
+  }
+  if (ev.zoneId === "blocks" && ev.title.includes("КЗ")) {
+    pb.branchShorted = true;
+  }
+  if (ev.title.includes("БЛЭКАУТ") || ev.title.includes("ОБЕСТОЧИВАНИЕ")) {
+    world.blackout = true;
+  }
+
+  if (ev.residentId) {
+    const victim = world.npcs.find((n) => n.id === ev.residentId);
+    if (victim && victim.alive) {
+      victim.alive = false;
+      victim.causeOfDeath = ev.detail;
+      triggerAccidentBurst(world, victim.x, victim.y, "explosion");
+      const witness = world.npcs.find((n) => n.alive && n.id !== victim.id);
+      if (witness) {
+        witness.bubbleText = `${victim.name} погиб(ла)!!`;
+        witness.bubbleTimer = 3.5;
+      }
+    }
+  }
+}
+
+function startShiftPlayback(): void {
+  const prepared = prepareShiftSimulation(session);
+  activeModal = null;
+  placingUpgrade = null;
+  world.faultZones = {};
+  world.blackout = false;
+  if (timeSpeed === 0) timeSpeed = 1;
+  activePlayback = {
+    prepared,
+    elapsed: 0,
+    duration: 5.5,
+    finishWait: 0,
+    firedIndices: new Set<number>(),
+    dieselDamaged: session.state.assets.dieselDamaged,
+    batteryDamaged: session.state.assets.batteryDamaged,
+    pumpDamaged: session.state.assets.pumpDamaged,
+    workshopDamaged: session.state.assets.workshopDamaged,
+    residentialDamaged: session.state.assets.residentialDamaged,
+    substationDamaged: session.state.assets.substationDamaged,
+    branchShorted: false,
+  };
+  screen = "simulating";
+  setOverviewCamera(world, true);
+  renderUi();
+}
+
+function finishShiftPlayback(): void {
+  if (!activePlayback) return;
+  const pb = activePlayback;
+  pb.prepared.result.timeline.forEach((ev, idx) => {
+    if (!pb.firedIndices.has(idx)) {
+      pb.firedIndices.add(idx);
+      firePlaybackEvent(ev, pb);
+    }
+  });
+  for (const cas of pb.prepared.result.casualtiesInShift) {
+    const npc = world.npcs.find((n) => n.id === cas.id);
+    if (npc && npc.alive) {
+      npc.alive = false;
+      npc.causeOfDeath = cas.cause;
+    }
+  }
+  session = commitShiftSimulation(session, pb.prepared);
+  activePlayback = null;
+  stationFeedbacks = {};
+  placingUpgrade = null;
+  placedUpgrade = null;
+  activeModal = null;
+  craftAnimProgress = 0;
+  screen = "result";
+  renderUi();
+}
+
 function openStation(station: StationId): void {
+  if (screen === "simulating") return;
   session = setActiveStation(session, station);
   activeModal = station;
   input.keys.clear();
   renderUi();
 }
 
-function openPreview(): void {
-  if (collectShiftDecisions(session) !== null && !session.shiftPreview) {
-    session = previewCurrentShift(session);
-  }
-  activeModal = "preview";
-  input.keys.clear();
-  renderUi();
-}
-
 function closeModal(): void {
-  if (activeModal === null) return;
+  if (activeModal === null && !tutorialOpen) return;
   activeModal = null;
+  tutorialOpen = false;
   renderUi();
 }
 
 function handleSwitchToggle(id: LineSwitchId): void {
-  const prevDamaged = session.state.assets.branchDamaged;
   session = toggleLineSwitch(session, id);
-  if (id === "branch" && prevDamaged) {
+  if (id === "branch" && session.state.assets.branchDamaged && session.switches.branch) {
     playSparkSound();
-    addFloatingCallout(world, 1175, 215, "Обрыв Б1–Б2: восстановите через Штаб развития", "#ffcabf");
+    addFloatingCallout(world, 1175, 215, "⚠ Б1–Б2: рубильник замкнут на обрыв", "#ffcabf");
   } else {
     playSwitchSound(session.switches[id]);
   }
@@ -407,7 +614,7 @@ window.addEventListener("keydown", (event: KeyboardEvent) => {
   const activeTag = document.activeElement?.tagName;
   if (activeTag === "INPUT" || activeTag === "SELECT") return;
 
-  if (event.key === "Escape" && activeModal !== null) {
+  if (event.key === "Escape" && (activeModal !== null || tutorialOpen)) {
     event.preventDefault();
     closeModal();
     return;
@@ -423,62 +630,6 @@ window.addEventListener("keyup", (event: KeyboardEvent) => {
 window.addEventListener("blur", () => {
   input.keys.clear();
   isDraggingMap = false;
-});
-
-function updateLiveLagrangeSliderReadout(): void {
-  const lam = session.draftLambda;
-  const caps = getEnergyCaps(session.switches);
-  const res = caps.residential > 0 ? Math.min(caps.residential, Math.max(0, 5 / lam - 1)) : 0;
-  const pump = caps.pump > 0 ? Math.min(caps.pump, Math.max(0, 4 / lam - 1)) : 0;
-  const work = caps.workshop > 0 ? Math.min(caps.workshop, Math.max(0, 3 / lam - 1)) : 0;
-  const sum = res + pump + work;
-  const utilityVal = 5 * Math.log1p(res) + 4 * Math.log1p(pump) + 3 * Math.log1p(work);
-  const budget =
-    MISSION_CONFIG.diesel.baseEnergy +
-    MISSION_CONFIG.diesel.energyPerLoad *
-      (session.dieselSuboptimalLoad ?? session.dieselSession.best?.x ?? getDieselInterval(session.state).minimum) +
-    (getMissionStatus(session.state).kind === "ongoing"
-      ? (session.state.completedShifts === 0 ? 1.5 : 0.5) + (session.state.assets.inverterUpgraded ? 0.5 : 0)
-      : 0) -
-    session.batteryDelta;
-  const targetE = Math.min(Math.max(0, budget), caps.residential + caps.pump + caps.workshop);
-  const diff = sum - targetE;
-
-  const lamEl = overlayLayer.querySelector<HTMLElement>("[data-lam-val]");
-  const balEl = overlayLayer.querySelector<HTMLElement>("[data-lam-balance]");
-  const resEl = overlayLayer.querySelector<HTMLElement>("[data-lam-res]");
-  const pumpEl = overlayLayer.querySelector<HTMLElement>("[data-lam-pump]");
-  const workEl = overlayLayer.querySelector<HTMLElement>("[data-lam-work]");
-  if (lamEl) lamEl.textContent = lam.toFixed(2);
-  if (balEl) {
-    balEl.textContent = `Σe = ${sum.toFixed(2)} / ${targetE.toFixed(2)} (${diff > 0 ? "+" : ""}${diff.toFixed(2)}) · U = ${utilityVal.toFixed(2)}`;
-    balEl.className = sum > budget + 0.005 ? "text-danger" : Math.abs(diff) <= 0.12 ? "text-ok" : "text-warn";
-  }
-  if (resEl) resEl.textContent = `${res.toFixed(2)} / ${caps.residential}`;
-  if (pumpEl) pumpEl.textContent = `${pump.toFixed(2)} / ${caps.pump}`;
-  if (workEl) workEl.textContent = `${work.toFixed(2)} / ${caps.workshop}`;
-}
-
-root.addEventListener("input", (event: Event) => {
-  const target = event.target;
-  if (!(target instanceof HTMLInputElement)) return;
-
-  if (target.matches("[data-rpm-slider]")) {
-    const x = Number(target.value);
-    session = selectDieselPointDraft(session, x);
-    const valEl = overlayLayer.querySelector<HTMLElement>("[data-rpm-val]");
-    const pwrEl = overlayLayer.querySelector<HTMLElement>("[data-rpm-pwr]");
-    const fuelEl = overlayLayer.querySelector<HTMLElement>("[data-rpm-fuel]");
-    if (valEl) valEl.textContent = x.toFixed(2);
-    if (pwrEl) pwrEl.textContent = (2 + 8 * x).toFixed(2);
-    if (fuelEl) fuelEl.textContent = (0.2 + 0.8 * x).toFixed(2);
-    return;
-  }
-
-  if (target.matches("[data-lambda-slider]")) {
-    session = setDraftLambda(session, Number(target.value));
-    updateLiveLagrangeSliderReadout();
-  }
 });
 
 root.addEventListener("submit", (event: SubmitEvent) => {
@@ -501,12 +652,10 @@ root.addEventListener("submit", (event: SubmitEvent) => {
     session = submitDieselSample(session, String(fd.get("x") ?? ""), String(fd.get("value") ?? ""));
   } else if (kind === "diesel-suboptimal") {
     session = applySuboptimalDiesel(session, String(fd.get("x") ?? ""));
+  } else if (kind === "battery-delta") {
+    session = submitBatteryDelta(session, String(fd.get("deltaB") ?? ""));
   } else if (kind === "lagrange-direct") {
-    session = setLagrangeAllocationDirect(session, {
-      residential: Number(String(fd.get("residential") ?? "0").replace(",", ".")),
-      pump: Number(String(fd.get("pump") ?? "0").replace(",", ".")),
-      workshop: Number(String(fd.get("workshop") ?? "0").replace(",", ".")),
-    });
+    session = submitLagrangeDirect(session, fd);
   } else if (kind === "lagrange-step") {
     session = submitLagrangeStep(session, fd);
   } else if (kind === "simplex-setup") {
@@ -521,8 +670,7 @@ root.addEventListener("submit", (event: SubmitEvent) => {
     session = submitDpRow(session, fd);
   }
 
-  if (session.lastFeedback.kind === "accepted") playSuccessSound();
-  else if (session.lastFeedback.kind === "incorrect-step") playSparkSound();
+  playSwitchSound(true);
   syncStationFeedback();
   renderUi();
 });
@@ -530,7 +678,22 @@ root.addEventListener("submit", (event: SubmitEvent) => {
 let backdropPointerDown = false;
 root.addEventListener("pointerdown", (event: PointerEvent) => {
   ensureSoundtrack();
+  if (
+    event.target instanceof Element &&
+    (hudLayer.contains(event.target) || overlayLayer.contains(event.target))
+  ) {
+    hudPointerActive = true;
+    hudTickAccum = 0;
+  }
   backdropPointerDown = event.target instanceof Element && event.target.matches("[data-close-modal]");
+});
+window.addEventListener("pointerup", () => {
+  if (hudPointerActive) lastPointerUpMs = performance.now();
+  hudPointerActive = false;
+});
+window.addEventListener("pointercancel", () => {
+  if (hudPointerActive) lastPointerUpMs = performance.now();
+  hudPointerActive = false;
 });
 
 root.addEventListener("click", (event: MouseEvent) => {
@@ -551,16 +714,57 @@ root.addEventListener("click", (event: MouseEvent) => {
     return;
   }
 
-  const speedAttr = event.target.closest<HTMLElement>("[data-time-speed]")?.dataset.timeSpeed;
-  if (speedAttr !== undefined) {
-    timeSpeed = Number(speedAttr) as TimeSpeed;
-    playSwitchSound(timeSpeed !== 0);
+  if (event.target.closest("[data-open-tutorial]")) {
+    ensureSoundtrack();
+    tutorialOpen = true;
+    tutorialStep = 0;
+    playSwitchSound(true);
     renderUi();
     return;
   }
 
-  if (event.target.closest("[data-toggle-tasks]")) {
-    tasksExpanded = !tasksExpanded;
+  const tutStepAttr = event.target.closest<HTMLElement>("[data-tutorial-step]")?.dataset.tutorialStep;
+  if (tutStepAttr !== undefined) {
+    tutorialStep = Number(tutStepAttr) || 0;
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-tutorial-prev]")) {
+    tutorialStep = Math.max(0, tutorialStep - 1);
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-tutorial-next]")) {
+    tutorialStep = Math.min(4, tutorialStep + 1);
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-tutorial-close]")) {
+    tutorialOpen = false;
+    playSwitchSound(false);
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-tutorial-start]")) {
+    ensureSoundtrack();
+    tutorialOpen = false;
+    screen = "playing";
+    setMusicMode("calm");
+    renderUi();
+    return;
+  }
+
+  const speedAttr = event.target.closest<HTMLElement>("[data-time-speed]")?.dataset.timeSpeed;
+  if (speedAttr !== undefined) {
+    timeSpeed = Number(speedAttr) as TimeSpeed;
+    playSwitchSound(timeSpeed !== 0);
     renderUi();
     return;
   }
@@ -577,6 +781,18 @@ root.addEventListener("click", (event: MouseEvent) => {
     return;
   }
 
+  const selectedProfile = event.target.closest<HTMLElement>("[data-select-profile]")?.dataset.selectProfile;
+  if (selectedProfile) {
+    session = createGameSession(undefined, undefined, undefined, undefined, undefined, selectedProfile as MissionProfileId);
+    world = createWorldState();
+    stationFeedbacks = {};
+    placingUpgrade = null;
+    placedUpgrade = null;
+    playSwitchSound(true);
+    renderUi();
+    return;
+  }
+
   if (event.target.closest("[data-start-game]")) {
     ensureSoundtrack();
     screen = "playing";
@@ -586,7 +802,10 @@ root.addEventListener("click", (event: MouseEvent) => {
   }
 
   if (event.target.closest("[data-restart-game]")) {
-    session = createGameSession();
+    const prevWaveId = session.waveState.sessionWave.id;
+    const profId = session.profileId;
+    activePlayback = null;
+    session = createGameSession(undefined, undefined, undefined, undefined, prevWaveId, profId);
     world = createWorldState();
     stationFeedbacks = {};
     placingUpgrade = null;
@@ -597,6 +816,22 @@ root.addEventListener("click", (event: MouseEvent) => {
     craftAnimProgress = 0;
     setMusicMode("calm");
     renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-trigger-surge]")) {
+    triggerWorldSurge();
+    renderUi();
+    return;
+  }
+
+  if (event.target.closest("[data-launch-shift]")) {
+    startShiftPlayback();
+    return;
+  }
+
+  if (event.target.closest("[data-skip-simulation]")) {
+    finishShiftPlayback();
     return;
   }
 
@@ -632,6 +867,10 @@ root.addEventListener("click", (event: MouseEvent) => {
   if (screenTarget === "shift") {
     screen = "playing";
     activeModal = null;
+    world.faultZones = {};
+    world.blackout = false;
+    world.shiftClock = 0;
+    setOverviewCamera(world, false);
     renderUi();
     return;
   }
@@ -642,57 +881,23 @@ root.addEventListener("click", (event: MouseEvent) => {
     return;
   }
 
-  if (event.target.closest("[data-open-preview]")) {
-    openPreview();
-    return;
-  }
-
-  const modeAttr = event.target.closest<HTMLElement>("[data-station-mode]")?.dataset.stationMode;
-  if (modeAttr) {
-    const [st, mode] = modeAttr.split(":") as [StationId, StationUiMode];
-    stationModes[st] = mode;
-    renderUi();
-    return;
-  }
-
   const gameAction = event.target.closest<HTMLElement>("[data-game-action]")?.dataset.gameAction;
   if (gameAction) {
-    if (gameAction === "hint") {
-      session = requestStationHint(session);
-      syncStationFeedback();
-    } else if (gameAction === "reset-station") {
+    if (gameAction === "reset-station") {
       session = resetCurrentStation(session);
       if (session.activeStation === "dp") {
         placingUpgrade = null;
         placedUpgrade = null;
       }
       syncStationFeedback();
-    } else if (gameAction === "preview-shift") {
-      session = previewCurrentShift(session);
-    } else if (gameAction === "edit-shift") {
-      session = clearShiftPreview(session);
-      activeModal = null;
-    } else if (gameAction === "commit-shift") {
-      if (session.dpSession.complete && session.recoveryAction !== null && placedUpgrade !== session.recoveryAction) {
-        playSparkSound();
-        renderUi();
-        return;
-      }
-      const res = commitCurrentShift(session);
-      session = res.session;
-      if (res.committed) {
-        stationFeedbacks = {};
-        placingUpgrade = null;
-        placedUpgrade = null;
-        activeModal = null;
-        screen = "result";
-        craftAnimProgress = 0;
-        playSuccessSound();
-      } else {
-        playSparkSound();
-      }
+    } else if (gameAction === "skip-dp") {
+      session = skipDpToChoice(session);
+      syncStationFeedback("dp");
     } else if (gameAction === "restart-mission") {
-      session = createGameSession();
+      const prevWaveId = session.waveState.sessionWave.id;
+      const profId = session.profileId;
+      activePlayback = null;
+      session = createGameSession(undefined, undefined, undefined, undefined, prevWaveId, profId);
       world = createWorldState();
       stationFeedbacks = {};
       placingUpgrade = null;
@@ -706,57 +911,11 @@ root.addEventListener("click", (event: MouseEvent) => {
     return;
   }
 
-  if (event.target.closest("[data-tune-rpm]")) {
-    const x = Number(session.draftDieselX) || 0.5;
-    session = probeDieselThrottle(session, x);
-    playEngineProbeSound(dieselCost(x));
-    syncStationFeedback("diesel");
-    renderUi();
-    return;
-  }
-
-  const probeAttr = event.target.closest<HTMLElement>("[data-probe-x]")?.dataset.probeX;
-  if (probeAttr) {
-    const x = Number(probeAttr);
-    session = probeDieselThrottle(session, x);
-    playEngineProbeSound(dieselCost(x));
-    syncStationFeedback("diesel");
-    renderUi();
-    return;
-  }
-
-  if (event.target.closest("[data-apply-suboptimal-x]")) {
-    session = applySuboptimalDiesel(session, session.draftDieselX);
+  const repairAsset = event.target.closest<HTMLElement>("[data-repair-asset]")?.dataset.repairAsset;
+  if (repairAsset) {
+    session = repairDamagedAsset(session, repairAsset as RepairableAssetKey);
     playSwitchSound(true);
-    syncStationFeedback("diesel");
-    renderUi();
-    return;
-  }
-
-  const dieselPlot = event.target.closest<SVGSVGElement>("[data-diesel-plot]");
-  if (dieselPlot) {
-    const rect = dieselPlot.getBoundingClientRect();
-    const svgX = ((event.clientX - rect.left) / rect.width) * 640;
-    const lo = Number(dieselPlot.dataset.lo ?? "0");
-    const hi = Number(dieselPlot.dataset.hi ?? "1");
-    const frac = Math.max(0.01, Math.min(0.99, (svgX - 36) / 568));
-    const picked = lo + frac * (hi - lo);
-    if (stationModes.diesel === "interactive") {
-      session = probeDieselThrottle(session, picked);
-      playEngineProbeSound(dieselCost(picked));
-      syncStationFeedback("diesel");
-    } else {
-      session = selectDieselPointDraft(session, picked);
-    }
-    renderUi();
-    return;
-  }
-
-  const batDelta = event.target.closest<HTMLElement>("[data-battery-delta]")?.dataset.batteryDelta;
-  if (batDelta !== undefined) {
-    session = setBatteryDelta(session, Number(batDelta));
-    playSwitchSound(Number(batDelta) !== 0);
-    syncStationFeedback("diesel");
+    syncStationFeedback();
     renderUi();
     return;
   }
@@ -769,70 +928,6 @@ root.addEventListener("click", (event: MouseEvent) => {
     return;
   }
 
-  const lamStep = event.target.closest<HTMLElement>("[data-lambda-step]")?.dataset.lambdaStep;
-  if (lamStep) {
-    session = setDraftLambda(session, Math.round((session.draftLambda + Number(lamStep)) * 100) / 100);
-    renderUi();
-    return;
-  }
-
-  if (event.target.closest("[data-apply-wheel-direct]")) {
-    session = applyLagrangeWheel(session);
-    if (session.lastFeedback.kind === "incorrect-step") playSparkSound();
-    else playSuccessSound();
-    syncStationFeedback("lagrange");
-    renderUi();
-    return;
-  }
-
-  const simplexCell = event.target.closest<HTMLElement>("[data-simplex-cell]")?.dataset.simplexCell;
-  if (simplexCell) {
-    const [r, c] = simplexCell.split(":").map(Number);
-    if (Number.isInteger(r) && Number.isInteger(c)) {
-      session = selectSimplexCellDraft(session, r, c);
-      syncStationFeedback("simplex");
-      renderUi();
-    }
-    return;
-  }
-
-  if (event.target.closest("[data-step-bottleneck]")) {
-    session = stepWorkshopBottleneck(session);
-    playSwitchSound(true);
-    syncStationFeedback("simplex");
-    renderUi();
-    return;
-  }
-
-  const craftBatch = event.target.closest<HTMLElement>("[data-craft-batch]")?.dataset.craftBatch;
-  if (craftBatch) {
-    const [cStr, pStr] = craftBatch.split(":");
-    session = startWorkshopCraft(session, { cable: Number(cStr), parts: Number(pStr) });
-    if (session.lastFeedback.kind === "incorrect-step") playSparkSound();
-    else playSuccessSound();
-    syncStationFeedback("simplex");
-    renderUi();
-    return;
-  }
-
-  const nightOrder = event.target.closest<HTMLElement>("[data-night-order]")?.dataset.nightOrder;
-  if (nightOrder) {
-    const act: RecoveryAction =
-      nightOrder === "repair" || nightOrder === "inverter" || nightOrder === "battery" ? nightOrder : null;
-    session = chooseNightWorkOrder(session, act);
-    if (placedUpgrade !== session.recoveryAction) {
-      placedUpgrade = null;
-    }
-    if (placingUpgrade !== session.recoveryAction) {
-      placingUpgrade = null;
-    }
-    if (session.lastFeedback.kind === "incorrect-step") playSparkSound();
-    else playSuccessSound();
-    syncStationFeedback("dp");
-    renderUi();
-    return;
-  }
-
   const recoverySel = event.target.closest<HTMLElement>("[data-select-recovery]")?.dataset.selectRecovery;
   if (recoverySel) {
     session = selectRecoveryAction(session, recoverySel);
@@ -840,7 +935,7 @@ root.addEventListener("click", (event: MouseEvent) => {
       placedUpgrade = null;
     }
     placingUpgrade = null;
-    playSuccessSound();
+    playSwitchSound(true);
     syncStationFeedback("dp");
     renderUi();
   }
@@ -849,22 +944,78 @@ root.addEventListener("click", (event: MouseEvent) => {
 let lastTime = performance.now();
 let hudTickAccum = 0;
 
+function triggerWorldSurge(): void {
+  const res = triggerDynamicSurge(session);
+  const surge = res.session.waveState.surgeEvent;
+  if (!res.triggered || !surge) return;
+  session = res.session;
+  const zone = BUILDING_ZONES.find((z) => z.id === surge.zoneId);
+  const zx = zone?.x ?? 645;
+  const zy = zone?.y ?? 575;
+  playSparkSound();
+  world.lightningAlpha = 0.28;
+  triggerAccidentBurst(world, zx, zy, "short");
+  addFloatingCallout(world, zx, zy - 46, `⚡ ${surge.title}`, "#ffcf73");
+}
+
 function loop(now: number): void {
   const dt = (now - lastTime) / 1000;
   lastTime = now;
+
+  if (
+    screen === "playing" &&
+    activeModal === null &&
+    timeSpeed > 0 &&
+    !session.waveState.surgeTriggered &&
+    world.shiftClock >= 8
+  ) {
+    triggerWorldSurge();
+    renderUi();
+  }
+
+  if (screen === "simulating" && activePlayback && timeSpeed > 0) {
+    const pb = activePlayback;
+    pb.elapsed += dt * timeSpeed;
+    const progress = Math.min(1, pb.elapsed / pb.duration);
+    pb.prepared.result.timeline.forEach((ev, idx) => {
+      if (progress >= ev.progress && !pb.firedIndices.has(idx)) {
+        pb.firedIndices.add(idx);
+        firePlaybackEvent(ev, pb);
+      }
+    });
+    if (progress >= 1) {
+      pb.finishWait += dt * timeSpeed;
+      if (pb.finishWait >= 0.85) {
+        finishShiftPlayback();
+      }
+    }
+  }
 
   if (screen === "playing" && activeModal === null && timeSpeed > 0 && session.productionPlan !== null) {
     craftAnimProgress = (craftAnimProgress + dt * timeSpeed * 0.25) % 1;
   }
 
-  const snapshot = buildWorldSnapshot(session, getCraftProgress(), placingUpgrade, placedUpgrade);
-  updateLiveWorld(world, snapshot, dt, input, activeModal !== null, screen === "playing", timeSpeed);
+  const snapshot = getCurrentSnapshot();
+  const isSimActive = screen === "playing" || screen === "simulating";
+  const modalOpen = activeModal !== null || tutorialOpen;
+  updateLiveWorld(world, snapshot, dt, input, modalOpen, isSimActive, timeSpeed);
   renderWorldCanvas(ctx, world, snapshot);
 
   hudTickAccum += dt;
-  if (hudTickAccum >= 0.3 && activeModal === null && screen === "playing") {
+  const hudInterval = screen === "simulating" ? 0.15 : 0.45;
+  const pointerSettled = !hudPointerActive && now - lastPointerUpMs > 150;
+  if (hudTickAccum >= hudInterval && !modalOpen && isSimActive && pointerSettled) {
     hudTickAccum = 0;
-    hudLayer.innerHTML = renderDispatcherHud(session, world, snapshot, screen, timeSpeed, tasksExpanded);
+    applyHudHtml(
+      renderDispatcherHud(
+        session,
+        world,
+        snapshot,
+        screen,
+        timeSpeed,
+        getSimProgress(),
+      ),
+    );
   }
 
   requestAnimationFrame(loop);

@@ -212,7 +212,16 @@ export function createGridDpLearningSession(
   result: DpResult<GridState, RecoveryAction>,
   tolerance = 1e-4,
 ): DpLearningSession<GridState> {
-  const decisionNodes = result.nodes.filter((node) => !node.terminal);
+  const allDecisionNodes = result.nodes.filter((node) => !node.terminal);
+  let decisionNodes = allDecisionNodes;
+  if (allDecisionNodes.length > 10) {
+    const policyKeys = new Set(
+      result.policy.map((step) => `${step.stage}::${getStateKey(step.state)}`),
+    );
+    policyKeys.add(`${result.initialNode.stage}::${result.initialNode.stateKey}`);
+    const focused = allDecisionNodes.filter((n) => policyKeys.has(`${n.stage}::${n.stateKey}`));
+    if (focused.length > 0) decisionNodes = focused;
+  }
   const terminalNodes = result.nodes.filter((node) => node.terminal);
   const rows: DpLearningRow<GridState>[] = decisionNodes.map((node) => ({
     stage: node.stage,
@@ -343,7 +352,7 @@ export function optimalShiftOperations(
     pump: true,
     workshop: true,
   };
-  const caps = getEnergyCaps(switches, config);
+  const caps = getEnergyCaps(switches, config, state);
   const energySolution = solveLagrangeToEnd(
     energyBudget,
     config.lagrange.weights,
@@ -390,10 +399,13 @@ export function createGridDpProblem(
     actionKey: (action) => action ?? "wait",
     actions: (state) => {
       if (getMissionStatus(state, config).kind !== "ongoing") return [];
+      const avail = config.availableUpgrades;
       const list: RecoveryAction[] = [];
-      if (state.assets.branchDamaged) list.push("repair");
-      if (!state.assets.inverterUpgraded) list.push("inverter");
-      if (!state.assets.batteryExpanded) list.push("battery");
+      if (avail.includes("repair") && state.assets.branchDamaged) list.push("repair");
+      if (avail.includes("inverter") && !state.assets.inverterUpgraded) list.push("inverter");
+      if (avail.includes("battery") && !state.assets.batteryExpanded) list.push("battery");
+      if (avail.includes("greenhouse") && !state.assets.greenhouseBuilt) list.push("greenhouse");
+      if (avail.includes("purifier") && !state.assets.purifierBuilt) list.push("purifier");
       list.push(null);
       return list;
     },

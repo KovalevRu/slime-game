@@ -1,3 +1,4 @@
+import { getCableMaxLimit } from "../domain/model.ts";
 import { MISSION_CONFIG } from "../domain/mission.ts";
 import type { GridState, MissionConfig, ProductionPlan } from "../domain/types.ts";
 
@@ -346,7 +347,7 @@ export function createProductionSimplexProblem(
       {
         name: "Лимит намотки кабеля",
         coefficients: [1, 0],
-        bound: production.cableMax,
+        bound: getCableMaxLimit(state, config),
       },
       {
         name: "Энергия мастерской",
