@@ -4,7 +4,7 @@ import { createInitialGridState } from "../domain/mission.ts";
 import { getEnergyCaps, getSolarEnergy } from "../domain/model.ts";
 import { simulateShiftExecution } from "../transitions/shift.ts";
 
-export const TOTAL_PRESENTATION_SLIDES = 11;
+export const TOTAL_PRESENTATION_SLIDES = 10;
 
 export interface PresentationDemoState {
   dieselX: number;
@@ -665,26 +665,6 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
       `;
 
     case 9:
-      return `
-        <div class="pres-slide-col">
-          <span class="pres-kicker">ОБРАТНАЯ СВЯЗЬ УЧАСТНИКОВ</span>
-          <h2 class="pres-h2 anim-fade-up">Опыт работы над проектом</h2>
-          <div class="pres-slide-two">
-            <div class="pres-card anim-fade-up">
-              <h3>Руслан Ковалёв</h3>
-              <p>Создание игры стало для меня интересным опытом работы с TypeScript, Vite, Canvas и Web Audio API. Я смог применить этот стек для реализации симуляции, интерфейса и звукового сопровождения.</p>
-              <p>Проектный формат обучения позволил пройти путь от идеи и математических моделей до работающего приложения, а затем проверить и доработать его по результатам тестирования.</p>
-            </div>
-            <div class="pres-card anim-fade-up delay-1">
-              <h3>Семён Чекалкин</h3>
-              <p>Проект помог мне закрепить изученные на курсе методы оптимизации. При работе над игровыми задачами я смог проследить, как постановка задачи, ограничения и выбор метода влияют на полученное решение.</p>
-              <p>Создание игры помогло применить теорию к связанным практическим ситуациям и увидеть, как результаты расчётов отражаются на развитии посёлка.</p>
-            </div>
-          </div>
-        </div>
-      `;
-
-    case 10:
     default:
       return `
         <div class="pres-slide-col">
