@@ -5,8 +5,11 @@ import {
   type GameSession,
   type StationId,
 } from "../app/session.ts";
+import { isSurgeScheduled } from "../domain/events.ts";
 import {
   FIELD_REPAIR_COST,
+  getEnduranceDelivery,
+  getEnduranceStage,
   getShiftEvent,
 } from "../domain/mission.ts";
 import {
@@ -54,13 +57,16 @@ export function renderDispatcherHud(
 
   const { state } = snapshot;
   const cfg = getSessionConfig(session);
-  const event = getShiftEvent(Math.min(state.completedShifts, cfg.totalShifts - 1), cfg);
+  const shiftIndex = cfg.endurance?.shiftIndex ?? Math.min(state.completedShifts, (cfg.totalShifts ?? 1) - 1);
+  const event = getShiftEvent(shiftIndex, cfg);
+  const deliveryShift = shiftIndex + (shiftIndex % 2 === 0 ? 3 : 2);
+  const delivery = cfg.endurance && getEnduranceDelivery(deliveryShift);
   const solar = getSolarEnergy(state, cfg);
   const status = getMissionStatus(state, cfg);
   const happy = getAverageVillageHappiness(world);
   const aliveCount = world.npcs.filter((n) => n.alive).length;
   const muted = isAudioMuted();
-  const { sessionWave, surgeEvent, surgeTriggered } = session.waveState;
+  const { sessionWave, surgeEvent, surgeChecked } = session.waveState;
   const damagedAssets = getDamagedAssetKeys(state);
 
   const tasks: Array<{ id: StationId; label: string; done: boolean; stale: boolean }> = [
@@ -89,7 +95,7 @@ export function renderDispatcherHud(
           <span class="brand-dot" aria-hidden="true"></span>
           <div>
             <strong>Последняя линия</strong>
-            <small>Смена ${state.completedShifts + 1}/${cfg.totalShifts} · ${safe(sessionWave.title)}${surgeEvent ? ` + ⚡ ${safe(surgeEvent.title)}` : ""}</small>
+            <small>Смена ${shiftIndex + 1}${cfg.endurance ? ` · ${getEnduranceStage(shiftIndex)}` : `/${cfg.totalShifts}`} · ${safe(sessionWave.title)}${surgeEvent ? ` + ⚡ ${safe(surgeEvent.title)}` : ""}</small>
           </div>
         </div>
 
@@ -98,11 +104,12 @@ export function renderDispatcherHud(
             <b>ККТ</b> ${cfg.lagrange.weights.join("/")} · <b>☀</b>+${fmt(solar)} <b>💧</b>−${fmt(event.waterDemand)}
           </span>
           <span class="hud-pill ${state.assets.dieselDamaged || state.assets.batteryDamaged || state.water <= 0.01 ? "is-danger" : ""}">
-            <b>F</b> ${state.assets.dieselDamaged ? "ВЗОРВАН" : fmt(state.fuel)} · <b>W</b> ${fmt(state.water)} · <b>B</b> ${state.assets.batteryDamaged ? "ПРОБОЙ" : `${fmt(state.batteryCharge)}/${fmt(state.batteryCapacity, 1)}`}
+            <b>F</b> ${state.assets.dieselDamaged ? "ВЗОРВАН" : fmt(state.fuel)} · <b>W</b> ${fmt(state.water)}${cfg.water.storageCapacity ? `/${cfg.water.storageCapacity}` : ""} · <b>B</b> ${state.assets.batteryDamaged ? "ПРОБОЙ" : `${fmt(state.batteryCharge)}/${fmt(state.batteryCapacity, 1)}`}
           </span>
           <span class="hud-pill">
             <b>Склад</b> М/К ${fmt(state.metal, 1)}/${fmt(state.components, 1)} · Каб/Дет ${fmt(state.cable, 1)}/${fmt(state.parts, 1)}
           </span>
+          ${delivery ? `<span class="hud-pill" title="До заполнения склада. Топливо +${fmt(delivery.fuel)} · Металл +${delivery.metal} · Компоненты +${delivery.components}">Поставка · смена ${deliveryShift}</span>` : ""}
           <span class="hud-pill ${aliveCount < world.npcs.length ? "is-danger" : state.comfort < 3 ? "is-warn" : "is-ok"}">
             <b>Посёлок</b> Комф. ${state.comfort}/5 · ${aliveCount}/${world.npcs.length} (${happy}%)
           </span>
@@ -121,7 +128,7 @@ export function renderDispatcherHud(
           <button type="button" class="hud-btn" data-open-tutorial>📘 Обучение</button>
           <button type="button" class="hud-btn" data-toggle-mute>${muted ? "🔇" : "🔊"}</button>
           ${session.history.length > 0 && screen !== "simulating" ? `<button type="button" class="hud-btn" data-open-report>Отчёт</button>` : ""}
-          ${screen === "playing" && status.kind === "ongoing" && !surgeTriggered ? `<button type="button" class="hud-btn" data-trigger-surge>⚡ Новая вводная</button>` : ""}
+          ${screen === "playing" && status.kind === "ongoing" && !surgeChecked && isSurgeScheduled(cfg) ? `<button type="button" class="hud-btn" data-trigger-surge>⚡ Новая вводная</button>` : ""}
           <button type="button" class="hud-btn" data-restart-game>Заново</button>
           <button type="button" class="hud-btn" data-back-to-menu>Меню</button>
         </div>
@@ -214,6 +221,7 @@ export function renderDispatcherOverlay(
   presentationSlide = 0,
   isFullscreen = false,
   presentationDemo: PresentationDemoState = DEFAULT_PRES_DEMO,
+  savedShifts: number | null = null,
 ): string {
   if (presentationOpen) {
     return renderPresentationOverlay(presentationSlide, isFullscreen, presentationDemo);
@@ -224,7 +232,7 @@ export function renderDispatcherOverlay(
   }
 
   if (screen === "start") {
-    return renderStartMenu(session);
+    return renderStartMenu(savedShifts);
   }
 
   if (screen === "result") {

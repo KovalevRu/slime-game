@@ -295,18 +295,89 @@ const DROUGHT_4_CONFIG: MissionConfig = {
   availableUpgrades: ["repair", "inverter", "battery", "greenhouse", "purifier"],
 };
 
-export const DEFAULT_PROFILE_ID: MissionProfileId = "campaign-4";
+export const DEFAULT_PROFILE_ID: MissionProfileId = "endurance";
+export const ENDURANCE_MILESTONE = 10;
+export const ENDURANCE_FORECAST_LENGTH = 3;
 
-export const MISSION_PROFILES: Record<MissionProfileId, MissionConfig> = {
+const ENDURANCE_CONFIG: MissionConfig = {
+  ...CAMPAIGN_4_CONFIG,
+  id: "endurance",
+  name: "На выносливость",
+  totalShifts: null,
+  endurance: { seed: 0, shiftIndex: 0 },
+  events: [],
+  water: { ...CAMPAIGN_4_CONFIG.water, storageCapacity: 5 },
+};
+
+const MISSION_PROFILES: Record<MissionProfileId, MissionConfig> = {
+  endurance: ENDURANCE_CONFIG,
   "campaign-4": CAMPAIGN_4_CONFIG,
   "drought-4": DROUGHT_4_CONFIG,
   "after-storm": MISSION_CONFIG,
 };
 
-export const MISSION_PROFILE_LIST: readonly MissionProfileId[] = ["campaign-4", "drought-4", "after-storm"];
-
 export function getMissionProfile(profileId: MissionProfileId = DEFAULT_PROFILE_ID): MissionConfig {
-  return MISSION_PROFILES[profileId] ?? CAMPAIGN_4_CONFIG;
+  return MISSION_PROFILES[profileId];
+}
+
+export function getEnduranceStage(shiftIndex: number): string {
+  if (shiftIndex < 2) return "После шторма";
+  if (shiftIndex < 6) return "Затяжной циклон";
+  if (shiftIndex < ENDURANCE_MILESTONE) return "Водный кризис";
+  return "Выносливость";
+}
+
+function getEnduranceShiftEvent(shiftIndex: number): ShiftEvent {
+  const shiftNumber = shiftIndex + 1;
+  const title = getEnduranceStage(shiftIndex);
+  if (shiftIndex < 2) {
+    const event = CAMPAIGN_4_CONFIG.events[shiftIndex]!;
+    return {
+      ...event,
+      title,
+      description: shiftIndex === 0
+        ? "Восстановите линию Б1–Б2 и оставьте резерв на циклон."
+        : "Подключите восстановленное ответвление. Следующая смена принесёт похолодание.",
+    };
+  }
+  if (shiftIndex < 6) {
+    const event = CAMPAIGN_4_CONFIG.events[shiftIndex - 2]!;
+    return { ...event, shiftNumber, title, description: "Берегите топливо и заряд батареи. Направьте энергию туда, где дефицит опаснее." };
+  }
+  if (shiftIndex < ENDURANCE_MILESTONE) {
+    const event = DROUGHT_4_CONFIG.events[shiftIndex - 6]!;
+    return {
+      ...event,
+      shiftNumber,
+      title,
+      waterDemand: event.waterDemand + 0.35,
+      description: "Удерживайте запас воды. Повышайте отдачу насосной или стройте объекты рециркуляции.",
+    };
+  }
+  const conditions = [
+    { weatherLabel: "Окно восстановления", solarBase: 1.65, waterDemand: 1.55, description: "Пополните резервы и восстановите повреждённые узлы." },
+    { weatherLabel: "Возвращение циклона", solarBase: 0.65, waterDemand: 1.8, description: "Проверьте, достаточно ли энергии для жилья и насоса." },
+    { weatherLabel: "Падение уровня водозабора", solarBase: 1.2, waterDemand: 2.25, description: "Выделите насосной больше энергии или используйте накопленную воду." },
+    { weatherLabel: "Пыльная буря", solarBase: 0.55, waterDemand: 2.45, description: "Поддержите и воду, и тепло при низкой солнечной выработке." },
+  ];
+  const lateShift = shiftIndex - ENDURANCE_MILESTONE;
+  const weather = conditions[lateShift % conditions.length]!;
+  const addedDemand = lateShift % conditions.length === 0 ? 0 : Math.min(0.35, Math.floor(lateShift / conditions.length) * 0.05);
+  return { ...weather, waterDemand: weather.waterDemand + addedDemand, shiftNumber, title };
+}
+
+export function createEnduranceConfig(seed: number, shiftIndex: number): MissionConfig {
+  return {
+    ...ENDURANCE_CONFIG,
+    endurance: { seed, shiftIndex },
+    events: Array.from({ length: ENDURANCE_FORECAST_LENGTH }, (_, offset) => getEnduranceShiftEvent(shiftIndex + offset)),
+  };
+}
+
+export function getEnduranceDelivery(shiftNumber: number) {
+  return shiftNumber >= 3 && shiftNumber % 2 === 1
+    ? { fuel: 1.28, metal: 3, components: 3 }
+    : null;
 }
 
 export function createInitialGridState(config: MissionConfig = MISSION_CONFIG): GridState {
@@ -321,6 +392,9 @@ export function createInitialGridState(config: MissionConfig = MISSION_CONFIG): 
 }
 
 export function getShiftEvent(shiftIndex: number, config: MissionConfig = MISSION_CONFIG): ShiftEvent {
+  if (config.endurance) {
+    return config.events.find((event) => event.shiftNumber === shiftIndex + 1) ?? getEnduranceShiftEvent(shiftIndex);
+  }
   return (
     config.events[shiftIndex] ??
     config.events[config.events.length - 1] ?? {

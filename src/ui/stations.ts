@@ -7,7 +7,8 @@ import {
   type GameSession,
   type StationId,
 } from "../app/session.ts";
-import { FIELD_REPAIR_COST, getShiftEvent } from "../domain/mission.ts";
+import { getEnduranceShiftConfig } from "../domain/events.ts";
+import { ENDURANCE_FORECAST_LENGTH, FIELD_REPAIR_COST, getEnduranceDelivery, getShiftEvent } from "../domain/mission.ts";
 import {
   REPAIRABLE_ASSET_LABELS,
   getBatteryRateLimit,
@@ -197,7 +198,7 @@ function renderDieselPanel(session: GameSession, fb: LearningFeedback): string {
   const { state, dieselSession } = session;
   const cfg = getSessionConfig(session);
   const solar = getSolarEnergy(state, cfg);
-  const shiftEvent = getShiftEvent(Math.min(state.completedShifts, cfg.totalShifts - 1), cfg);
+  const shiftEvent = getShiftEvent(state.completedShifts, cfg);
   const activeLoad = getActiveDieselLoad(session);
   const budget = getEffectiveEnergyBudget(session);
 
@@ -323,7 +324,7 @@ function renderLagrangePanel(session: GameSession, fb: LearningFeedback): string
   const caps = getEnergyCaps(switches, cfg, state);
   const pumpYield = getEffectivePumpYield(state, cfg);
   const passiveWater = getPassiveWaterBonus(state, cfg);
-  const shiftEvent = getShiftEvent(Math.min(state.completedShifts, cfg.totalShifts - 1), cfg);
+  const shiftEvent = getShiftEvent(state.completedShifts, cfg);
   const budget = getEffectiveEnergyBudget(session);
   const applied = session.allocation;
 
@@ -515,7 +516,7 @@ function renderSimplexTableauHtml(session: GameSession): string {
 function renderSimplexPanel(session: GameSession, fb: LearningFeedback): string {
   const { simplexSession, state } = session;
   const cfg = getSessionConfig(session);
-  const shiftEvent = getShiftEvent(Math.min(state.completedShifts, cfg.totalShifts - 1), cfg);
+  const shiftEvent = getShiftEvent(state.completedShifts, cfg);
   const workshopEnergy = getWorkshopEnergyForSimplex(session);
   const totalCable = state.cable + (session.productionPlan?.cable ?? 0);
   const totalParts = state.parts + (session.productionPlan?.parts ?? 0);
@@ -653,17 +654,20 @@ function renderDpPanel(
   const cfg = getSessionConfig(session);
   const availCable = state.cable + (session.productionPlan?.cable ?? 0);
   const availParts = state.parts + (session.productionPlan?.parts ?? 0);
+  const endurance = cfg.endurance;
+  const horizon = endurance ? ENDURANCE_FORECAST_LENGTH : cfg.totalShifts;
+  const horizonEnd = endurance ? state.completedShifts + ENDURANCE_FORECAST_LENGTH : cfg.totalShifts;
 
   let body = "";
   if (!session.dpSetupConfirmed) {
     body = `
       <form data-station-form="dp-setup" class="station-form">
-        <p class="form-instruction"><strong>Шаг 1 (Постановка ДП):</strong> Задайте горизонт планирования и правило терминальной оценки <code>V_T(S)</code> после Смены ${cfg.totalShifts}.</p>
+        <p class="form-instruction"><strong>Шаг 1 (Постановка ДП).</strong> Задайте горизонт и правило терминальной оценки <code>V_T(S)</code> после смены ${horizonEnd}.</p>
         <label class="input-field">
           <span>Горизонт планирования</span>
           <select name="horizonRule">
             <option value="">— Выберите —</option>
-            <option value="full-horizon">T = ${cfg.totalShifts} смены (обратная индукция)</option>
+            <option value="${endurance ? "rolling" : "full-horizon"}">T = ${horizon} смены (обратная индукция)</option>
             <option value="one-shift">Только текущая смена (без учёта завтра)</option>
           </select>
         </label>
@@ -671,7 +675,9 @@ function renderDpPanel(
           <span>Терминальная оценка V_T(S)</span>
           <select name="terminalRule">
             <option value="">— Выберите —</option>
-            <option value="win-2q">2·C_жиз при выполнении цели победы, иначе −∞</option>
+            ${endurance
+              ? `<option value="survival-reserves">Комфорт и резервы жизнеспособного посёлка, иначе −∞</option>`
+              : `<option value="win-2q">2·C_жиз при выполнении цели победы, иначе −∞</option>`}
             <option value="always-zero">Всегда 0</option>
           </select>
         </label>
@@ -767,9 +773,15 @@ function renderDpPanel(
 
   const selectedUpgrade = session.dpChoiceConfirmed ? session.recoveryAction : null;
   const isPlacedOnMap = selectedUpgrade !== null && placedUpgrade === selectedUpgrade;
-  const forecastText = cfg.events
-    .slice(state.completedShifts)
-    .map((ev) => `Смена ${ev.shiftNumber}: ☀ ${fmt(ev.solarBase, 1)} / 💧 −${fmt(ev.waterDemand, 1)}`)
+  const forecast = endurance
+    ? cfg.events.map((ev, offset) => offset === 0
+      ? ev : getShiftEvent(ev.shiftNumber - 1, getEnduranceShiftConfig(endurance.seed, ev.shiftNumber - 1)))
+    : cfg.events.slice(state.completedShifts);
+  const forecastText = forecast
+    .map((ev) => {
+      const delivery = endurance && ev.shiftNumber > state.completedShifts + 1 && getEnduranceDelivery(ev.shiftNumber);
+      return `Смена ${ev.shiftNumber}: ☀ ${fmt(ev.solarBase, 1)} / 💧 −${fmt(ev.waterDemand, 1)}${delivery ? ` / поставка F +${fmt(delivery.fuel)}, М +${delivery.metal}, К +${delivery.components}` : ""}`;
+    })
     .join(" · ");
 
   return `
@@ -778,8 +790,11 @@ function renderDpPanel(
       ${renderWaveContextBox(session, "dp")}
       ${renderDamagedRepairSubcard(session)}
       <div class="lesson-context">
-        <strong>Задача 04 · Штаб развития и прогноз погоды (T = ${cfg.totalShifts})</strong>
-        <p>Прогноз на оставшиеся смены: <b>${forecastText || "финиш"}</b>. Цель на финише Смены ${cfg.totalShifts}: ответвление Б1–Б2 отремонтировано и запитано (<code>рубильник ВКЛ</code>), вода <code>W ≥ 1,5</code>, комфорт <code>C_жиз ≥ 3</code>.</p>
+        <strong>Задача 04 · Штаб развития и прогноз погоды (T = ${horizon})</strong>
+        <p><b>${forecastText || "Финиш"}</b></p>
+        ${endurance
+          ? `<p>Оценка на конце прогноза <code>V_T = 2·C_жиз + min(W, 3) + min(F, 1,5) + B</code>. Если посёлок погибает, <code>V_T = −∞</code>.</p>`
+          : `<p>К финишу миссии подключите Б1–Б2 и удержите воду <code>W ≥ 1,5</code> и комфорт <code>C_жиз ≥ 3</code>.</p>`}
         <p>Доступно: <b>Ремонт Б1–Б2</b> (1,0 / 0,5), <b>Инвертор</b> (0,5 / 0,5, +0,5☀), <b>Батарея</b> (0,5 / 0,7, +1,0 емк.)${cfg.availableUpgrades.includes("greenhouse") ? `, <b>Теплица</b> (0,6 / 0,5, +0,6 цех, +0,35💧)` : ""}${cfg.availableUpgrades.includes("purifier") ? `, <b>Водоочиститель</b> (0,5 / 0,8, +0,45💧, КПД насоса +0,25)` : ""}.</p>
       </div>
 

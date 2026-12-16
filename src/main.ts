@@ -1,4 +1,5 @@
 import "./styles.css";
+import { loadEnduranceCheckpoint, saveEnduranceCheckpoint } from "./app/checkpoint.ts";
 import {
   playExplosionSound,
   playSparkSound,
@@ -14,6 +15,7 @@ import {
   confirmDpSetup,
   confirmSimplexSetup,
   createGameSession,
+  getSessionConfig,
   prepareShiftSimulation,
   repairDamagedAsset,
   resetCurrentStation,
@@ -34,7 +36,9 @@ import {
   type PreparedShiftSimulation,
   type StationId,
 } from "./app/session.ts";
-import type { LineSwitchId, MissionProfileId, RepairableAssetKey, SimulationTimelineEvent, UpgradeId } from "./domain/types.ts";
+import { isSurgeScheduled } from "./domain/events.ts";
+import { getMissionStatus } from "./domain/model.ts";
+import type { LineSwitchId, RepairableAssetKey, SimulationTimelineEvent, UpgradeId } from "./domain/types.ts";
 import type { LearningFeedback } from "./learning/index.ts";
 import {
   renderDispatcherHud,
@@ -97,7 +101,13 @@ interface ShiftPlaybackState {
   branchShorted: boolean;
 }
 
-let session: GameSession = createGameSession();
+let checkpoint: GameSession | null = null;
+try {
+  checkpoint = loadEnduranceCheckpoint(window.localStorage);
+} catch {
+  // Some browser privacy settings block access to localStorage itself.
+}
+let session: GameSession = checkpoint ?? createGameSession();
 let world = createWorldState();
 let screen: DispatcherScreen = "start";
 let activeModal: ModalMode = null;
@@ -222,6 +232,7 @@ function renderUi(): void {
       presentationSlide,
       Boolean(document.fullscreenElement),
       presentationDemo,
+      checkpoint?.state.completedShifts ?? null,
     ),
   );
 }
@@ -305,6 +316,12 @@ function firePlaybackEvent(ev: SimulationTimelineEvent, pb: ShiftPlaybackState):
 }
 
 function startShiftPlayback(): void {
+  const config = getSessionConfig(session);
+  if (screen !== "playing" || getMissionStatus(session.state, config).kind !== "ongoing") return;
+  if (isSurgeScheduled(config) && !session.waveState.surgeChecked && triggerWorldSurge()) {
+    renderUi();
+    return;
+  }
   const prepared = prepareShiftSimulation(session);
   activeModal = null;
   placingUpgrade = null;
@@ -347,6 +364,7 @@ function finishShiftPlayback(): void {
     }
   }
   session = commitShiftSimulation(session, pb.prepared);
+  storeCheckpoint();
   activePlayback = null;
   stationFeedbacks = {};
   placingUpgrade = null;
@@ -355,6 +373,15 @@ function finishShiftPlayback(): void {
   craftAnimProgress = 0;
   screen = "result";
   renderUi();
+}
+
+function storeCheckpoint(): void {
+  checkpoint = getMissionStatus(session.state, getSessionConfig(session)).kind === "ongoing" ? session : null;
+  try {
+    saveEnduranceCheckpoint(window.localStorage, checkpoint);
+  } catch {
+    // Preserve the in-memory checkpoint if browser storage is blocked.
+  }
 }
 
 function openStation(station: StationId): void {
@@ -929,31 +956,9 @@ root.addEventListener("click", (event: MouseEvent) => {
     return;
   }
 
-  const selectedProfile = event.target.closest<HTMLElement>("[data-select-profile]")?.dataset.selectProfile;
-  if (selectedProfile) {
-    session = createGameSession(undefined, undefined, undefined, undefined, undefined, selectedProfile as MissionProfileId);
-    world = createWorldState();
-    stationFeedbacks = {};
-    placingUpgrade = null;
-    placedUpgrade = null;
-    playSwitchSound(true);
-    renderUi();
-    return;
-  }
-
-  if (event.target.closest("[data-start-game]")) {
-    ensureSoundtrack();
-    screen = "playing";
-    setMusicMode("calm");
-    renderUi();
-    return;
-  }
-
-  const resetRunTo = (targetScreen: DispatcherScreen): void => {
-    const prevWaveId = session.waveState.sessionWave.id;
-    const profId = session.profileId;
+  const resetRunTo = (targetScreen: DispatcherScreen, nextSession: GameSession): void => {
     activePlayback = null;
-    session = createGameSession(undefined, undefined, undefined, undefined, prevWaveId, profId);
+    session = nextSession;
     world = createWorldState();
     stationFeedbacks = {};
     placingUpgrade = null;
@@ -968,13 +973,27 @@ root.addEventListener("click", (event: MouseEvent) => {
     renderUi();
   };
 
+  if (event.target.closest("[data-resume-game]") && checkpoint) {
+    ensureSoundtrack();
+    resetRunTo("playing", checkpoint);
+    return;
+  }
+
+  if (event.target.closest("[data-start-game]")) {
+    ensureSoundtrack();
+    resetRunTo("playing", createGameSession());
+    storeCheckpoint();
+    return;
+  }
+
   if (event.target.closest("[data-back-to-menu]")) {
-    resetRunTo("start");
+    resetRunTo("start", checkpoint ?? session);
     return;
   }
 
   if (event.target.closest("[data-restart-game]")) {
-    resetRunTo("playing");
+    resetRunTo("playing", createGameSession());
+    storeCheckpoint();
     return;
   }
 
@@ -1053,18 +1072,9 @@ root.addEventListener("click", (event: MouseEvent) => {
       session = skipDpToChoice(session);
       syncStationFeedback("dp");
     } else if (gameAction === "restart-mission") {
-      const prevWaveId = session.waveState.sessionWave.id;
-      const profId = session.profileId;
-      activePlayback = null;
-      session = createGameSession(undefined, undefined, undefined, undefined, prevWaveId, profId);
-      world = createWorldState();
-      stationFeedbacks = {};
-      placingUpgrade = null;
-      placedUpgrade = null;
-      activeModal = null;
-      screen = "playing";
-      timeSpeed = 1;
-      craftAnimProgress = 0;
+      resetRunTo("playing", createGameSession());
+      storeCheckpoint();
+      return;
     }
     renderUi();
     return;
@@ -1136,10 +1146,11 @@ root.addEventListener("change", (event: Event) => {
 let lastTime = performance.now();
 let hudTickAccum = 0;
 
-function triggerWorldSurge(): void {
+function triggerWorldSurge(): boolean {
   const res = triggerDynamicSurge(session);
+  session = res.session;
   const surge = res.session.waveState.surgeEvent;
-  if (!res.triggered || !surge) return;
+  if (!res.triggered || !surge) return false;
   session = res.session;
   const zone = BUILDING_ZONES.find((z) => z.id === surge.zoneId);
   const zx = zone?.x ?? 645;
@@ -1148,6 +1159,7 @@ function triggerWorldSurge(): void {
   world.lightningAlpha = 0.28;
   triggerAccidentBurst(world, zx, zy, "short");
   addFloatingCallout(world, zx, zy - 46, `⚡ ${surge.title}`, "#ffcf73");
+  return true;
 }
 
 window.addEventListener("pointermove", (event: PointerEvent) => {
@@ -1166,7 +1178,8 @@ function loop(now: number): void {
     screen === "playing" &&
     activeModal === null &&
     timeSpeed > 0 &&
-    !session.waveState.surgeTriggered &&
+    !session.waveState.surgeChecked &&
+    isSurgeScheduled(getSessionConfig(session)) &&
     world.shiftClock >= 8
   ) {
     triggerWorldSurge();

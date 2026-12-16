@@ -1,10 +1,10 @@
 import { optimalShiftOperations, solveBrokenLinesToEnd, solveGridDpToEnd, solveLagrangeToEnd, solveProductionPlanToEnd } from "../algorithms/index.ts";
-import { INITIAL_WAVES, applyModifiersToConfig } from "../domain/events.ts";
-import { createInitialGridState, getMissionProfile } from "../domain/mission.ts";
+import { getEnduranceShiftConfig } from "../domain/events.ts";
+import { createInitialGridState } from "../domain/mission.ts";
 import { getEnergyCaps, getSolarEnergy } from "../domain/model.ts";
 import { simulateShiftExecution } from "../transitions/shift.ts";
 
-export const TOTAL_PRESENTATION_SLIDES = 9;
+export const TOTAL_PRESENTATION_SLIDES = 10;
 
 export interface PresentationDemoState {
   dieselX: number;
@@ -72,7 +72,7 @@ const DEVELOPERS: readonly TeamPerson[] = [
     accent: "linear-gradient(135deg, #e2a743, #825418)",
   },
   {
-    name: "Семён Чекалкин Алексеевич",
+    name: "Семён Чекалкин Александрович",
     role: "Разработчик · K3342, поток 1.2",
     desc: "Математическая постановка задач посёлка, интеграция динамического программирования Беллмана и дизайн 2D-карты.",
     avatarSrc: "./avatars/semen.jpg",
@@ -286,8 +286,7 @@ function renderThresholdAnimatedSvg(): string {
 }
 
 export function renderPresentationDemoResult(demo: PresentationDemoState): string {
-  const baseCfg = getMissionProfile("campaign-4");
-  const cfg = applyModifiersToConfig(baseCfg, [INITIAL_WAVES[3]!]).config; // storm-front
+  const cfg = getEnduranceShiftConfig(0, 0);
   const state = createInitialGridState(cfg);
 
   const ops = optimalShiftOperations(state, cfg)!;
@@ -388,7 +387,7 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
 
             <div class="pres-block">
               <h3>Задача оптимизации</h3>
-              <p>Найти экономичный режим дизеля, распределить энергию по условиям ККТ, максимизировать выпуск цеха симплекс-методом и выбрать стратегию стройки на горизонте до 4 смен.</p>
+              <p>Найти экономичный режим дизеля, распределить энергию по условиям ККТ, максимизировать выпуск цеха симплекс-методом и выбрать проект на ближайшие три смены.</p>
             </div>
 
             <div class="pres-block">
@@ -474,6 +473,36 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
     case 3:
       return `
         <div class="pres-slide-col">
+          <span class="pres-kicker">ПРОХОЖДЕНИЕ НА ВЫНОСЛИВОСТЬ</span>
+          <h2 class="pres-h2 anim-fade-up">Смены и условия выживания</h2>
+          <div class="pres-slide-two">
+            <div class="pres-card anim-fade-up">
+              <h3>Этапы прохождения</h3>
+              <ul class="pres-list">
+                <li><b>Смены 1–2</b> — восстановление после шторма.</li>
+                <li><b>Смены 3–6</b> — затяжной циклон.</li>
+                <li><b>Смены 7–10</b> — водный кризис.</li>
+                <li><b>С 11-й смены</b> — чередование кризисов и восстановления.</li>
+              </ul>
+              <p>Десятая смена — контрольная отметка. Игра продолжается до критического отказа посёлка.</p>
+            </div>
+            <div class="pres-card anim-fade-up delay-1">
+              <h3>Как формируется смена</h3>
+              <ul class="pres-list">
+                <li>Номер смены задаёт этап и базовую погоду. События меняют расход воды, приоритеты и ограничения сети.</li>
+                <li>Первые 10 событий заданы заранее. С 11-й смены события выбираются из наборов по начальному случайному числу прохождения.</li>
+                <li>На чётных сменах начиная с четвёртой может прийти оперативная вводная. Её проверяют на наличие допустимого плана.</li>
+                <li>Запасы, постройки и повреждения переходят между сменами. Штаб показывает прогноз на три смены.</li>
+              </ul>
+              <p>Начальное число сохраняется вместе с прохождением, поэтому поздние события воспроизводимы.</p>
+            </div>
+          </div>
+        </div>
+      `;
+
+    case 4:
+      return `
+        <div class="pres-slide-col">
           <span class="pres-kicker">МЕТОД 01 · ОДНОМЕРНАЯ ГЛОБАЛЬНАЯ ОПТИМИЗАЦИЯ</span>
           <h2 class="pres-h2 anim-fade-up">Метод ломаных (Пиявского–Шуберта)</h2>
           <div class="pres-slide-two">
@@ -495,7 +524,7 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
         </div>
       `;
 
-    case 4:
+    case 5:
       return `
         <div class="pres-slide-col">
           <span class="pres-kicker">МЕТОД 02 · НЕЛИНЕЙНОЕ ПРОГРАММИРОВАНИЕ</span>
@@ -519,7 +548,7 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
         </div>
       `;
 
-    case 5:
+    case 6:
       return `
         <div class="pres-slide-col">
           <span class="pres-kicker">МЕТОДЫ 03 И 04 · ПРОИЗВОДСТВО И СТРАТЕГИЯ РАЗВИТИЯ</span>
@@ -552,7 +581,7 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
         </div>
       `;
 
-    case 6:
+    case 7:
       return `
         <div class="pres-slide-col">
           <span class="pres-kicker">ЖИВАЯ ПЕСОЧНИЦА · ПОПРОБУЙТЕ МЕХАНИКУ ПРЯМО СЕЙЧАС</span>
@@ -605,7 +634,7 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
         </div>
       `;
 
-    case 7:
+    case 8:
       return `
         <div class="pres-slide-col">
           <span class="pres-kicker">ОПЫТ РАЗРАБОТКИ · ЧАСТЬ 1: ГЕЙМДИЗАЙН И БАЛАНС</span>
@@ -635,7 +664,7 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
         </div>
       `;
 
-    case 8:
+    case 9:
     default:
       return `
         <div class="pres-slide-col">
@@ -645,7 +674,7 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
             <div class="pres-card anim-fade-up">
               <h3>Технические вызовы и как мы их закрыли</h3>
               <ul class="pres-list">
-                <li><b>Масштабирование Беллмана на 4 смены:</b> при 5 постройках таблица разрасталась, а сумма кризисов делала профиль засухи непроходимым. <i>Решение:</i> фокус таблицы по траектории политики и перебалансировка стартовых резервов.</li>
+                <li><b>Беллман в прохождении на выносливость.</b> Штаб планирует на ближайшие три смены и пересчитывает прогноз при смене условий. Терминальная оценка учитывает комфорт и запасы.</li>
                 <li><b>Баг «двойного клика» в HUD:</b> обновление <code>innerHTML</code> каждые 300 мс в <code>requestAnimationFrame</code> сносило кнопку между <code>pointerdown</code> и <code>click</code>. <i>Решение:</i> мемоизация DOM и блокировка перерисовки при активном клике.</li>
                 <li><b>3D-проекция сцены меню:</b> положительный угол наклона переворачивал камеру под остров. <i>Решение:</i> аэросъёмка с <code>camY = 8,4</code>, <code>pitch = −0,44</code> и парящий низкополигональный остров.</li>
               </ul>
@@ -657,7 +686,7 @@ function renderSlideContent(slideIndex: number, demo: PresentationDemoState): st
             <div class="pres-card anim-fade-up delay-1">
               <h3>Оценка решений (порог 78%) и автотесты</h3>
               ${renderThresholdAnimatedSvg()}
-              <p class="pres-caption">Все 3 профиля кампаний, комбинации волн/сбоев, аварии, ремонт узлов и порог <code>78%</code> покрыты набором из <b>9 автотестов</b> (<code>node --test</code>), <code>tsc --noEmit</code> и проверкой в Chromium.</p>
+              <p class="pres-caption">Автотесты проверяют методы оптимизации, переходы между этапами, перенос запасов и построек, аварии и сохранение прохождения.</p>
             </div>
           </div>
         </div>

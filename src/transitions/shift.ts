@@ -1,6 +1,7 @@
 import { BALANCE_CONFIG, clamp01, type BalanceConfig } from "../domain/balance.ts";
 import { MISSION_CONFIG, getShiftEvent } from "../domain/mission.ts";
 import {
+  applyNextShiftDelivery,
   cloneGridState,
   getBatteryDeltaBounds,
   getBatteryRateLimit,
@@ -36,6 +37,12 @@ function finite(...values: number[]): boolean {
 
 function isWithin(value: number, minimum: number, maximum: number, tolerance: number): boolean {
   return value >= minimum - tolerance && value <= maximum + tolerance;
+}
+
+function getStoredWaterGain(state: GridState, config: MissionConfig, pumpEnergy: number, demand: number): number {
+  const grossGain = getEffectivePumpYield(state, config) * pumpEnergy + getPassiveWaterBonus(state, config);
+  const storageAvailable = (config.water.storageCapacity ?? Infinity) - state.water + demand;
+  return Math.min(grossGain, Math.max(0, storageAvailable));
 }
 
 function invalidResult(
@@ -277,10 +284,8 @@ export function previewShift(
 
   const fuelSpent = config.diesel.baseFuelCost + config.diesel.fuelPerLoad * decisions.dieselLoad;
   const fuelAfter = Math.max(0, state.fuel - fuelSpent);
-  const pumpYield = getEffectivePumpYield(state, config);
-  const passiveWater = getPassiveWaterBonus(state, config);
-  const waterAdded = pumpYield * (decisions.switches.pump ? decisions.energy.pump : 0) + passiveWater;
   const waterConsumed = event.waterDemand;
+  const waterAdded = getStoredWaterGain(state, config, decisions.switches.pump ? decisions.energy.pump : 0, waterConsumed);
   const waterAfter = state.water + waterAdded - waterConsumed;
   const metalSpent = config.production.metalPerCable * cableProduced + config.production.metalPerPart * partsProduced;
   const componentsSpent =
@@ -315,7 +320,8 @@ export function previewShift(
   const branchDamagedAfter = repairedThisShift ? false : state.assets.branchDamaged;
   const switchesAfter = {
     ...decisions.switches,
-    branch: repairedThisShift && state.completedShifts + 1 >= config.totalShifts ? true : decisions.switches.branch,
+    branch: repairedThisShift && config.totalShifts !== null && state.completedShifts + 1 >= config.totalShifts
+      ? true : decisions.switches.branch,
   };
 
   if (!state.assets.branchDamaged && !decisions.switches.branch) {
@@ -328,7 +334,7 @@ export function previewShift(
     warnings.push(`Запас воды после смены (${waterAfter.toFixed(2)}) ниже целевого порога ${config.water.minimumVictory}.`);
   }
 
-  const nextState: GridState = {
+  const nextState = applyNextShiftDelivery({
     completedShifts: state.completedShifts + 1,
     fuel: fuelAfter,
     water: waterAfter,
@@ -350,7 +356,7 @@ export function previewShift(
       switches: switchesAfter,
     },
     casualties: [...state.casualties],
-  };
+  }, config);
 
   const causalNotes: string[] = [
     `Дизель x=${decisions.dieselLoad.toFixed(3)} дал ${dieselEnergy.toFixed(2)} энергии и израсходовал ${fuelSpent.toFixed(3)} топлива (остаток ${fuelAfter.toFixed(3)}).`,
@@ -363,10 +369,10 @@ export function previewShift(
   ];
 
   const ledger: Record<LedgerResourceId, ResourceLedgerEntry> = {
-    fuel: { before: state.fuel, added: 0, spent: fuelSpent, after: fuelAfter },
+    fuel: { before: state.fuel, added: nextState.fuel - fuelAfter, spent: fuelSpent, after: nextState.fuel },
     water: { before: state.water, added: waterAdded, spent: waterConsumed, after: waterAfter },
-    metal: { before: state.metal, added: 0, spent: metalSpent, after: metalAfter },
-    components: { before: state.components, added: 0, spent: componentsSpent, after: componentsAfter },
+    metal: { before: state.metal, added: nextState.metal - metalAfter, spent: metalSpent, after: nextState.metal },
+    components: { before: state.components, added: nextState.components - componentsAfter, spent: componentsSpent, after: nextState.components },
     cable: { before: state.cable, added: cableProduced, spent: cableSpent, after: cableAfter },
     parts: { before: state.parts, added: partsProduced, spent: partsSpent, after: partsAfter },
     batteryCharge: {
@@ -861,11 +867,8 @@ export function simulateShiftExecution(
   }
 
   // 5. Water & Living Comfort physics
-  const pumpYield = getEffectivePumpYield(state, config);
-  const passiveWater = getPassiveWaterBonus(state, config);
-  const waterAdded =
-    (pumpDamaged || !decisions.switches.pump ? 0 : pumpYield * delPump) + passiveWater;
   const waterConsumed = event.waterDemand;
+  const waterAdded = getStoredWaterGain(state, config, pumpDamaged || !decisions.switches.pump ? 0 : delPump, waterConsumed);
   const rawWaterAfter = state.water + waterAdded - waterConsumed;
   let waterAfter = Math.max(0, rawWaterAfter);
 
@@ -1160,7 +1163,9 @@ export function simulateShiftExecution(
       config.production.cableObjectiveWeight * cableProduced +
       config.production.partsObjectiveWeight * partsProduced;
     const optZ = referenceOptima.simplexOptimalValue;
-    const simplexEff = workshopDamaged
+    const simplexEff = config.endurance && !decisions.switches.workshop
+      ? Number(reqCable <= tol && reqParts <= tol)
+      : workshopDamaged
       ? 0
       : optZ > 0
         ? clamp01(playerZ / optZ)
@@ -1253,7 +1258,7 @@ export function simulateShiftExecution(
     }
   }
 
-  const nextState: GridState = {
+  const nextState = applyNextShiftDelivery({
     completedShifts: state.completedShifts + 1,
     fuel: fuelAfter,
     water: waterAfter,
@@ -1283,7 +1288,7 @@ export function simulateShiftExecution(
       },
     },
     casualties: Array.from(newCasualtyMap.values()),
-  };
+  }, config);
 
   const causalNotes: string[] = [
     `${dieselNote} ${batteryNote}`,
@@ -1294,10 +1299,10 @@ export function simulateShiftExecution(
   ];
 
   const ledger: Record<LedgerResourceId, ResourceLedgerEntry> = {
-    fuel: { before: state.fuel, added: 0, spent: fuelSpent, after: fuelAfter },
+    fuel: { before: state.fuel, added: nextState.fuel - fuelAfter, spent: fuelSpent, after: nextState.fuel },
     water: { before: state.water, added: waterAdded, spent: waterConsumed, after: waterAfter },
-    metal: { before: state.metal, added: 0, spent: metalSpent, after: metalAfter },
-    components: { before: state.components, added: 0, spent: componentsSpent, after: componentsAfter },
+    metal: { before: state.metal, added: nextState.metal - metalAfter, spent: metalSpent, after: nextState.metal },
+    components: { before: state.components, added: nextState.components - componentsAfter, spent: componentsSpent, after: nextState.components },
     cable: { before: state.cable, added: cableProduced, spent: cableSpent, after: cableAfter },
     parts: { before: state.parts, added: partsProduced, spent: partsSpent, after: partsAfter },
     batteryCharge: {

@@ -1,4 +1,5 @@
 import { getSessionConfig, type GameSession, type StationId } from "../app/session.ts";
+import { ENDURANCE_MILESTONE, getEnduranceStage } from "../domain/mission.ts";
 import { getMissionStatus } from "../domain/model.ts";
 import type { AlgorithmStepAudit, ShiftEfficiencyEvaluation } from "../domain/types.ts";
 import { getAverageVillageHappiness } from "../world/simulation.ts";
@@ -101,7 +102,7 @@ export function renderResultOverlay(session: GameSession, world: WorldState): st
     "comfort-too-low": "Комфорт в жилых домах рухнул ниже критического уровня.",
     "comfort-below-target": "Комфорт жителей на финише оказался ниже целевого порога 3/5.",
     "fuel-depleted": "Топливо дизель-генератора выгорело полностью.",
-    "diesel-infeasible": "Остатка топлива не хватает даже на минимальный пуск дизеля.",
+    "diesel-infeasible": "Остатка топлива не хватает на минимальный пуск дизеля в следующей смене.",
     "branch-still-damaged": "Ответвление к жилым блокам Б1–Б2 осталось оборванным.",
     "branch-disconnected": `Ответвление Б1–Б2 не было подключено рубильником к концу Смены ${cfg.totalShifts}.`,
     "resident-fatalities": "Во время аварии в энергосети или дефицита жизнеобеспечения погибли жители посёлка.",
@@ -127,12 +128,10 @@ export function renderResultOverlay(session: GameSession, world: WorldState): st
   const effPct = latestEval ? Math.round(latestEval.overallEfficiency * 100) : null;
   const thrPct = latestEval ? Math.round(latestEval.survivalThreshold * 100) : null;
 
-  const evalScores = history
-    .map((h) => h.result.evaluation?.overallEfficiency)
-    .filter((v): v is number => v !== undefined);
-  const avgMissionEff =
-    evalScores.length > 0 ? evalScores.reduce((acc, v) => acc + v, 0) / evalScores.length : null;
-  const avgMissionPct = avgMissionEff !== null ? Math.round(avgMissionEff * 100) : null;
+  const { evaluatedShifts, efficiencySum, stationSums } = session.reportTotals;
+  const avgMissionPct = evaluatedShifts ? Math.round(100 * efficiencySum / evaluatedShifts) : null;
+  const survived = Math.max(0, state.completedShifts - Number(status.kind === "lost" && status.reason !== "diesel-infeasible"));
+  const stage = getEnduranceStage(Math.max(0, state.completedShifts - 1));
   const missionGrade =
     status.kind === "lost"
       ? "F (Авария)"
@@ -151,13 +150,15 @@ export function renderResultOverlay(session: GameSession, world: WorldState): st
       <section class="modal-dialog panel" role="dialog" aria-modal="true" aria-label="Post-mortem разбор смены">
         <header class="modal-header">
           <div>
-            <p class="eyebrow">POST-MORTEM РАЗБОР · СМЕНА ${state.completedShifts} ИЗ ${cfg.totalShifts}</p>
+            <p class="eyebrow">СМЕНА ${state.completedShifts} · ${cfg.endurance ? stage : cfg.name}</p>
             <h2>${
               status.kind === "won"
                 ? "Победа: свет вернулся во все дома!"
                 : status.kind === "lost"
-                  ? "Катастрофа в посёлке: разбор аварии"
-                  : "Итоги смены — разбор последствий и расчётов"
+                  ? `Прохождение завершено · пережито смен: ${survived}`
+                  : cfg.endurance && state.completedShifts === ENDURANCE_MILESTONE
+                    ? "10 смен пережито. Посёлок продолжает работу"
+                    : "Итоги смены"
             }</h2>
           </div>
           ${status.kind === "ongoing" ? `<button type="button" class="icon-close" data-screen="shift" aria-label="Продолжить">✕</button>` : ""}
@@ -176,12 +177,14 @@ export function renderResultOverlay(session: GameSession, world: WorldState): st
             status.kind !== "ongoing" && avgMissionPct !== null
               ? `<div class="rating-banner ${status.kind === "won" ? "is-won" : "is-lost"}">
                   <div>
-                    <strong>Итоговый рейтинг миссии: ${safe(missionGrade)}</strong>
-                    <span>Сценарий «${safe(cfg.name)}» · Средняя эффективность: ${avgMissionPct}% · Индекс устойчивости: ${state.resilienceScore}</span>
+                    <strong>${cfg.endurance ? `Средняя эффективность за прохождение · ${avgMissionPct}%` : `Рейтинг миссии · ${safe(missionGrade)}`}</strong>
+                    <span>${(Object.keys(stationTitles) as StationId[]).map((id) => `${stationTitles[id]} ${Math.round(100 * stationSums[id] / evaluatedShifts)}%`).join(" · ")}</span>
                   </div>
                 </div>`
               : ""
           }
+
+          ${latest?.diffs.length ? `<ul class="feedback-details">${latest.diffs.filter((diff) => !diff.startsWith("АВАРИЯ:") && !diff.startsWith("ПОТЕРЯ:")).map((diff) => `<li>${safe(diff)}</li>`).join("")}</ul>` : ""}
 
           ${
             state.casualties.length > 0
@@ -228,19 +231,18 @@ export function renderResultOverlay(session: GameSession, world: WorldState): st
               : ""
           }
 
-          <div class="subcard">
-            <div class="subcard-head">
+          <details class="subcard" ${status.kind === "lost" ? "open" : ""}>
+            <summary>
               <strong>Оценка эффективности и расхождения с алгоритмами · Смена ${latest?.shiftNumber ?? state.completedShifts}</strong>
-              <span>Скрытый эталон 01 → 02 → 03 → 04</span>
-            </div>
+            </summary>
             ${latest ? renderStationAuditSection(latest.auditTrail, latestEval) : "<p class='muted-small'>Нет данных аудита.</p>"}
-          </div>
+          </details>
 
           ${
             history.length > 1
-              ? `<div class="subcard">
-                  <div class="subcard-head"><strong>Сводка по прошлым сменам</strong><span>Всего смен: ${history.length}</span></div>
-                  ${history
+              ? `<details class="subcard">
+                  <summary><strong>Последние смены</strong></summary>
+                  ${history.slice(0, -1).reverse()
                     .map(
                       (entry) => `
                     <div class="history-block">
@@ -254,7 +256,7 @@ export function renderResultOverlay(session: GameSession, world: WorldState): st
                     </div>`,
                     )
                     .join("")}
-                </div>`
+                </details>`
               : ""
           }
 
@@ -262,7 +264,7 @@ export function renderResultOverlay(session: GameSession, world: WorldState): st
             ${
               status.kind === "ongoing"
                 ? `<button type="button" class="primary-button" data-screen="shift">Перейти к Смене ${state.completedShifts + 1} →</button>`
-                : `<button type="button" class="primary-button" data-game-action="restart-mission">Пройти миссию заново</button>`
+                : `<button type="button" class="primary-button" data-game-action="restart-mission">Начать новое прохождение</button>`
             }
             <button type="button" class="secondary-button" data-back-to-menu>В меню</button>
           </div>

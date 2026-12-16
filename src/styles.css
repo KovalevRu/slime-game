@@ -608,35 +608,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   line-height: 1.5;
   color: #cdc6b6;
 }
-.menu-scenario-picker { display: grid; gap: 6px; }
-.menu-scenario-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-.menu-scen-tab {
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(92, 85, 72, 0.7);
-  background: rgba(14, 16, 19, 0.75);
-  color: #ccc4b4;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-.menu-scen-tab:hover { border-color: var(--brass); }
-.menu-scen-tab.is-selected {
-  border-color: var(--brass);
-  background: rgba(226, 167, 67, 0.2);
-  color: #fff2cf;
-}
-.menu-scenario-desc {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--muted);
-  line-height: 1.4;
-}
 .menu-actions-stack { display: grid; gap: 8px; margin-top: 2px; }
 .menu-play-btn { min-height: 44px; font-size: 15px; border-radius: 9px; }
 .menu-secondary-row {
@@ -1206,6 +1177,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 @media (max-width: 780px) {
-  .briefing-goals, .switch-grid, .checkbox-grid, .choice-cards, .two-col-forms, .profile-cards, .menu-scenario-tabs, .menu-secondary-row, .pres-people-pair, .demo-metrics-row { grid-template-columns: 1fr; }
+  .briefing-goals, .switch-grid, .checkbox-grid, .choice-cards, .two-col-forms, .profile-cards, .menu-secondary-row, .pres-people-pair, .demo-metrics-row { grid-template-columns: 1fr; }
   .hud-controls-hint { display: none; }
 }

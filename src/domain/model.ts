@@ -1,10 +1,11 @@
-import { MISSION_CONFIG, getShiftEvent } from "./mission.ts";
+import { getEnduranceDelivery, MISSION_CONFIG, getShiftEvent } from "./mission.ts";
 import type {
   DieselInterval,
   EnergyAllocation,
   GridState,
   LineSwitchSet,
   MissionConfig,
+  MissionEndReason,
   MissionStatus,
   RepairableAssetKey,
 } from "./types.ts";
@@ -76,18 +77,25 @@ export function getPassiveWaterBonus(state: GridState, config: MissionConfig = M
   );
 }
 
+function getSurvivalFailure(state: GridState, config: MissionConfig): MissionEndReason | null {
+  const tol = config.numericTolerance;
+  if (state.casualties.length > 0) return "resident-fatalities";
+  if (state.assets.dieselDamaged) return "diesel-destroyed";
+  if (state.water <= tol) return "water-depleted";
+  if (state.fuel < -tol) return "fuel-depleted";
+  if (state.comfort < config.comfort.minimumOngoing) return "comfort-too-low";
+  return null;
+}
+
 export function getMissionStatus(
   state: GridState,
   config: MissionConfig = MISSION_CONFIG,
 ): MissionStatus {
   const tol = config.numericTolerance;
-  if (state.casualties.length > 0) return { kind: "lost", reason: "resident-fatalities" };
-  if (state.assets.dieselDamaged) return { kind: "lost", reason: "diesel-destroyed" };
-  if (state.water <= tol) return { kind: "lost", reason: "water-depleted" };
-  if (state.fuel < -tol) return { kind: "lost", reason: "fuel-depleted" };
-  if (state.comfort < config.comfort.minimumOngoing) return { kind: "lost", reason: "comfort-too-low" };
+  const failure = getSurvivalFailure(state, config);
+  if (failure) return { kind: "lost", reason: failure };
 
-  if (state.completedShifts >= config.totalShifts) {
+  if (config.totalShifts !== null && state.completedShifts >= config.totalShifts) {
     if (state.assets.branchDamaged) return { kind: "lost", reason: "branch-still-damaged" };
     if (!state.assets.switches.branch || !state.assets.switches.residential) {
       return { kind: "lost", reason: "branch-disconnected" };
@@ -102,6 +110,17 @@ export function getMissionStatus(
   }
 
   return { kind: "ongoing", reason: null };
+}
+
+export function applyNextShiftDelivery(state: GridState, config: MissionConfig): GridState {
+  const delivery = config.endurance && getEnduranceDelivery(state.completedShifts + 1);
+  if (!delivery || getSurvivalFailure(state, config)) return state;
+  return {
+    ...state,
+    fuel: state.fuel + Math.min(delivery.fuel, Math.max(0, 3.2 - state.fuel)),
+    metal: state.metal + Math.min(delivery.metal, Math.max(0, 10 - state.metal)),
+    components: state.components + Math.min(delivery.components, Math.max(0, 10 - state.components)),
+  };
 }
 
 export function cloneGridState(state: GridState): GridState {

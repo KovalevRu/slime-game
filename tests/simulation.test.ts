@@ -165,7 +165,7 @@ test("Efficiency threshold allows tolerable near-optimal runs and fails systemic
 });
 
 test("Damaged nodes can be repaired across shifts using repairDamagedAsset", () => {
-  let s2 = createGameSession();
+  let s2 = createGameSession({ profileId: "after-storm" });
   s2 = {
     ...s2,
     waveState: {

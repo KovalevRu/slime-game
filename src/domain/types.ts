@@ -4,7 +4,7 @@ export type LineSwitchSet = Record<LineSwitchId, boolean>;
 
 export type UpgradeId = "repair" | "inverter" | "battery" | "greenhouse" | "purifier";
 
-export type MissionProfileId = "campaign-4" | "drought-4" | "after-storm";
+export type MissionProfileId = "endurance" | "campaign-4" | "drought-4" | "after-storm";
 
 export type RecoveryAction = UpgradeId | null;
 
@@ -94,6 +94,7 @@ export interface WaterModel {
   pumpYieldPerEnergy: number;
   villageConsumption: number;
   minimumVictory: number;
+  storageCapacity?: number;
 }
 
 export interface ComfortModel {
@@ -133,7 +134,8 @@ export interface MissionConfig {
   id: string;
   name: string;
   subtitle?: string;
-  totalShifts: number;
+  totalShifts: number | null;
+  endurance?: { seed: number; shiftIndex: number };
   initialState: GridState;
   events: readonly ShiftEvent[];
   diesel: DieselModel;

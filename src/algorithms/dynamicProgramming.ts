@@ -1,7 +1,8 @@
 import { solveBrokenLinesToEnd } from "./brokenLines.ts";
 import { solveLagrangeToEnd } from "./lagrange.ts";
 import { solveProductionPlanToEnd } from "./simplex.ts";
-import { MISSION_CONFIG } from "../domain/mission.ts";
+import { getEnduranceShiftConfig } from "../domain/events.ts";
+import { ENDURANCE_FORECAST_LENGTH, MISSION_CONFIG } from "../domain/mission.ts";
 import {
   getDieselInterval,
   getEnergyCaps,
@@ -9,7 +10,7 @@ import {
   getSolarEnergy,
   getStateKey,
 } from "../domain/model.ts";
-import { previewShift } from "../transitions/shift.ts";
+import { previewShift, simulateShiftExecution } from "../transitions/shift.ts";
 import type {
   GridState,
   MissionConfig,
@@ -378,6 +379,17 @@ export function createGridDpProblem(
 ): DpProblem<GridState, RecoveryAction> {
   const operationsCache = new Map<string, Omit<ShiftDecisions, "recoveryAction"> | null>();
   const initialKey = getStateKey(initialState);
+  const horizon = config.totalShifts ?? initialState.completedShifts + ENDURANCE_FORECAST_LENGTH;
+  const configs = new Map<number, MissionConfig>();
+  const getConfig = (stage: number): MissionConfig => {
+    if (!config.endurance || stage === initialState.completedShifts) return config;
+    let future = configs.get(stage);
+    if (!future) {
+      future = getEnduranceShiftConfig(config.endurance.seed, stage);
+      configs.set(stage, future);
+    }
+    return future;
+  };
 
   const getOperations = (state: GridState, stage: number): Omit<ShiftDecisions, "recoveryAction"> | null => {
     if (stage === initialState.completedShifts && currentShiftOperations && getStateKey(state) === initialKey) {
@@ -385,7 +397,7 @@ export function createGridDpProblem(
     }
     const key = getStateKey(state);
     if (!operationsCache.has(key)) {
-      operationsCache.set(key, optimalShiftOperations(state, config));
+      operationsCache.set(key, optimalShiftOperations(state, getConfig(stage)));
     }
     return operationsCache.get(key) ?? null;
   };
@@ -393,13 +405,14 @@ export function createGridDpProblem(
   return {
     initialState,
     initialStage: initialState.completedShifts,
-    horizon: config.totalShifts,
+    horizon,
     tolerance: config.numericTolerance,
     stateKey: getStateKey,
     actionKey: (action) => action ?? "wait",
-    actions: (state) => {
-      if (getMissionStatus(state, config).kind !== "ongoing") return [];
-      const avail = config.availableUpgrades;
+    actions: (state, stage) => {
+      const shiftConfig = getConfig(stage);
+      if (getMissionStatus(state, shiftConfig).kind !== "ongoing") return [];
+      const avail = shiftConfig.availableUpgrades;
       const list: RecoveryAction[] = [];
       if (avail.includes("repair") && state.assets.branchDamaged) list.push("repair");
       if (avail.includes("inverter") && !state.assets.inverterUpgraded) list.push("inverter");
@@ -412,8 +425,13 @@ export function createGridDpProblem(
     transition: (state, recoveryAction, stage) => {
       const operations = getOperations(state, stage);
       if (!operations) return null;
-      const result = previewShift(state, { ...operations, recoveryAction }, config);
+      const shiftConfig = getConfig(stage);
+      const decisions = { ...operations, recoveryAction };
+      const result = config.endurance
+        ? simulateShiftExecution(state, decisions, shiftConfig)
+        : previewShift(state, decisions, shiftConfig);
       if (!result.canApply || !result.nextState) return null;
+      if (config.endurance && (result.status.kind === "lost" || (recoveryAction && !result.resilienceGained))) return null;
       return {
         nextState: result.nextState,
         reward: result.resilienceGained,
@@ -422,6 +440,10 @@ export function createGridDpProblem(
     },
     terminalValue: (state) => {
       const status = getMissionStatus(state, config);
+      if (config.endurance) {
+        if (status.kind === "lost") return null;
+        return 2 * state.comfort + Math.min(state.water, 3) + Math.min(state.fuel, 1.5) + state.batteryCharge;
+      }
       if (status.kind !== "won") return null;
       return state.comfort * 2;
     },

@@ -21,13 +21,16 @@ import {
 import { BALANCE_CONFIG } from "../domain/balance.ts";
 import {
   createWaveManagerState,
+  isSurgeScheduled,
   tryPickSolvableSurge,
   type WaveManagerState,
 } from "../domain/events.ts";
 import {
   DEFAULT_PROFILE_ID,
+  ENDURANCE_FORECAST_LENGTH,
   FIELD_REPAIR_COST,
   MISSION_CONFIG,
+  createEnduranceConfig,
   createInitialGridState,
   getMissionProfile,
 } from "../domain/mission.ts";
@@ -63,7 +66,7 @@ import {
   type LearningComponentState,
   type LearningFeedback,
 } from "../learning/index.ts";
-import { simulateShiftExecution } from "../transitions/shift.ts";
+import { applyShift, simulateShiftExecution } from "../transitions/shift.ts";
 
 export type StationId = "diesel" | "lagrange" | "simplex" | "dp";
 
@@ -124,9 +127,33 @@ export interface GameSession {
   staleStations: Partial<Record<StationId, boolean>>;
   auditTrail: AlgorithmStepAudit[];
   history: ShiftHistoryEntry[];
+  reportTotals: ReportTotals;
   learning: Record<StationId, LearningComponentState<StationId, null>>;
   lastFeedback: LearningFeedback;
   shiftDiffs: string[];
+}
+
+export interface ReportTotals {
+  evaluatedShifts: number;
+  efficiencySum: number;
+  stationSums: Record<StationId, number>;
+}
+
+const EMPTY_REPORT_TOTALS: ReportTotals = {
+  evaluatedShifts: 0,
+  efficiencySum: 0,
+  stationSums: { diesel: 0, lagrange: 0, simplex: 0, dp: 0 },
+};
+
+interface SessionStart {
+  state?: GridState;
+  history?: ShiftHistoryEntry[];
+  shiftDiffs?: string[];
+  learning?: GameSession["learning"];
+  previousWaveId?: string;
+  profileId?: MissionProfileId;
+  seed?: number;
+  reportTotals?: ReportTotals;
 }
 
 export function getSessionConfig(session: GameSession): MissionConfig {
@@ -211,15 +238,19 @@ export function getWorkshopEnergyForSimplex(session: GameSession): number {
   return session.allocation.workshop;
 }
 
-export function createGameSession(
-  state?: GridState,
-  history: ShiftHistoryEntry[] = [],
-  shiftDiffs: string[] = [],
-  preservedLearning?: Record<StationId, LearningComponentState<StationId, null>>,
-  previousWaveId?: string,
-  profileId: MissionProfileId = DEFAULT_PROFILE_ID,
-): GameSession {
-  const baseConfig = getMissionProfile(profileId);
+export function createGameSession({
+  state,
+  history = [],
+  shiftDiffs = [],
+  learning: preservedLearning,
+  previousWaveId,
+  profileId = DEFAULT_PROFILE_ID,
+  seed = Math.floor(Math.random() * 0x100000000),
+  reportTotals = EMPTY_REPORT_TOTALS,
+}: SessionStart = {}): GameSession {
+  const baseConfig = profileId === "endurance"
+    ? createEnduranceConfig(seed, state?.completedShifts ?? 0)
+    : getMissionProfile(profileId);
   const effectiveInitialState = state ?? createInitialGridState(baseConfig);
   const waveState = createWaveManagerState(effectiveInitialState.completedShifts, previousWaveId, baseConfig);
   const cfg = waveState.effectiveConfig;
@@ -269,6 +300,7 @@ export function createGameSession(
     staleStations: {},
     auditTrail: [],
     history,
+    reportTotals,
     learning,
     lastFeedback: neutralFeedback(
       `Смена ${effectiveInitialState.completedShifts + 1} · ${waveState.sessionWave.title}`,
@@ -279,7 +311,11 @@ export function createGameSession(
 }
 
 export function triggerDynamicSurge(session: GameSession): { session: GameSession; triggered: boolean } {
-  const baseConfig = getMissionProfile(session.profileId);
+  const { endurance } = getSessionConfig(session);
+  const baseConfig = endurance
+    ? createEnduranceConfig(endurance.seed, session.state.completedShifts)
+    : getMissionProfile(session.profileId);
+  if (session.waveState.surgeChecked || !isSurgeScheduled(baseConfig)) return { session, triggered: false };
   const res = tryPickSolvableSurge(
     session.state,
     session.waveState,
@@ -287,7 +323,7 @@ export function triggerDynamicSurge(session: GameSession): { session: GameSessio
     baseConfig,
   );
   if (!res || !res.nextWaveState.surgeEvent) {
-    return { session, triggered: false };
+    return { session: { ...session, waveState: { ...session.waveState, surgeChecked: true } }, triggered: false };
   }
 
   const surge = res.nextWaveState.surgeEvent;
@@ -312,12 +348,8 @@ export function triggerDynamicSurge(session: GameSession): { session: GameSessio
     nextStale.dp = true;
   }
 
-  let nextDpResult = session.dpResult;
-  let nextDpSession = session.dpSession;
-  if (!session.dpSetupConfirmed && !session.dpChoiceConfirmed) {
-    nextDpResult = solveGridDpToEnd(res.nextState, cfg);
-    nextDpSession = createGridDpLearningSession(nextDpResult);
-  }
+  const nextDpResult = solveGridDpToEnd(res.nextState, cfg);
+  const nextDpSession = createGridDpLearningSession(nextDpResult);
 
   return {
     triggered: true,
@@ -1098,13 +1130,17 @@ export function confirmDpSetup(session: GameSession, formData: FormData): GameSe
   const cfg = getSessionConfig(session);
   const terminalRule = String(formData.get("terminalRule") ?? "");
   const horizonRule = String(formData.get("horizonRule") ?? "");
-  const ok = terminalRule === "win-2q" && (horizonRule === "full-horizon" || horizonRule === "two-shifts");
+  const ok = cfg.endurance
+    ? horizonRule === "rolling" && terminalRule === "survival-reserves"
+    : terminalRule === "win-2q" && (horizonRule === "full-horizon" || horizonRule === "two-shifts");
 
   const audit = upsertAudit(session.auditTrail, {
     station: "dp",
     stepLabel: "Шаг 1: Постановка уравнения Беллмана",
     playerInput: `горизонт=${horizonRule || "не выбрано"}, V_T=${terminalRule || "не выбрано"}`,
-    expectedLogic: `Обратная индукция на весь горизонт T = ${cfg.totalShifts} смены с терминальной оценкой V_T = 2·C_жиз при выполнении целей победы (иначе −∞).`,
+    expectedLogic: cfg.endurance
+      ? `Обратная индукция на ${ENDURANCE_FORECAST_LENGTH} смены. V_T = 2·C_жиз + min(W, 3) + min(F, 1,5) + B для жизнеспособного посёлка, иначе −∞.`
+      : `Обратная индукция на весь горизонт T = ${cfg.totalShifts} смены с терминальной оценкой V_T = 2·C_жиз при выполнении целей победы (иначе −∞).`,
     severity: ok ? "ok" : "error",
     impactSummary: ok
       ? "Постановка ДП верна."
@@ -1247,7 +1283,7 @@ export function selectRecoveryAction(session: GameSession, value: string): GameS
       impact = `Материалов недостаточно (${availCable.toFixed(2)}/${availParts.toFixed(2)} < ${def.cableCost}/${def.partsCost}) — монтаж сорвётся прямо на площадке!`;
     } else if (action !== optAction && severity !== "ok") {
       severity = "suboptimal";
-      impact = `Проект ниже порога эффективности на горизонте ${cfg.totalShifts} смен (проверьте состояние Б1–Б2 и будущую погоду).`;
+      impact = `Проект ниже порога эффективности на горизонте ${cfg.totalShifts ?? ENDURANCE_FORECAST_LENGTH} смен (проверьте состояние Б1–Б2 и будущую погоду).`;
     }
   } else if (optAction !== null && severity !== "ok") {
     severity = "suboptimal";
@@ -1426,7 +1462,7 @@ function computeReferenceShiftOptima(
   const simplexOptimalValue = simSol?.objectiveValue ?? 0;
 
   const clippedProd: ProductionPlan = {
-    cable: Math.max(0, Math.min(cfg.production.cableMax, decisions.production.cable)),
+    cable: Math.max(0, Math.min(getCableMaxLimit(state, cfg), decisions.production.cable)),
     parts: Math.max(0, decisions.production.parts),
   };
   const customOpsDp = solveGridDpToEnd(state, cfg, {
@@ -1440,7 +1476,7 @@ function computeReferenceShiftOptima(
     },
     production: clippedProd,
   });
-  const baseDp = solveGridDpToEnd(state, cfg);
+  const baseDp = cfg.endurance && customOpsDp.feasible ? customOpsDp : solveGridDpToEnd(state, cfg);
   const chosenFromCustom = customOpsDp.initialNode.candidates.find((c) => c.action === decisions.recoveryAction);
   const chosenFromBase = baseDp.initialNode.candidates.find((c) => c.action === decisions.recoveryAction);
   const chosenCandValue =
@@ -1489,6 +1525,10 @@ function buildShiftDiffs(prev: GridState, next: GridState, result: ShiftResult):
   if (prev.assets.branchDamaged && !next.assets.branchDamaged) {
     diffs.push("Ответвление Б1–Б2 отремонтировано.");
   }
+  const ledger = result.resourceLedger;
+  if (ledger && (ledger.fuel.added || ledger.metal.added || ledger.components.added)) {
+    diffs.push(`Поставка к смене ${result.shiftNumber + 1} · топливо +${ledger.fuel.added.toFixed(2)}, металл +${ledger.metal.added.toFixed(2)}, компоненты +${ledger.components.added.toFixed(2)}.`);
+  }
   return diffs;
 }
 
@@ -1497,24 +1537,32 @@ export function commitShiftSimulation(
   prepared: PreparedShiftSimulation,
 ): GameSession {
   const { result, auditTrail } = prepared;
-  const nextState = result.nextState ?? session.state;
+  const nextState = applyShift(session.state, result);
   const diffs = buildShiftDiffs(session.state, nextState, result);
-  const history: ShiftHistoryEntry[] = [
-    ...session.history,
+  const cfg = getSessionConfig(session);
+  const history = [
+    ...(cfg.endurance ? session.history.slice(-5) : session.history),
     { shiftNumber: result.shiftNumber, result, diffs, auditTrail },
   ];
-  const cfg = getSessionConfig(session);
+  const reportTotals = { ...session.reportTotals, stationSums: { ...session.reportTotals.stationSums } };
+  if (result.evaluation) {
+    reportTotals.evaluatedShifts += 1;
+    reportTotals.efficiencySum += result.evaluation.overallEfficiency;
+    for (const score of result.evaluation.stations) reportTotals.stationSums[score.station] += score.efficiency;
+  }
   const status = getMissionStatus(nextState, cfg);
 
   if (status.kind === "ongoing") {
-    return createGameSession(
-      nextState,
+    return createGameSession({
+      state: nextState,
       history,
-      diffs,
-      session.learning,
-      session.waveState.sessionWave.id,
-      session.profileId,
-    );
+      shiftDiffs: diffs,
+      learning: session.learning,
+      previousWaveId: session.waveState.sessionWave.id,
+      profileId: session.profileId,
+      seed: cfg.endurance?.seed,
+      reportTotals,
+    });
   }
 
   return {
@@ -1523,6 +1571,7 @@ export function commitShiftSimulation(
     switches: { ...nextState.assets.switches },
     auditTrail,
     history,
+    reportTotals,
     shiftDiffs: diffs,
     lastFeedback: neutralFeedback(
       status.kind === "won" ? "Смена завершена: победа" : "Смена завершена: авария",

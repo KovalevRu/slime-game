@@ -1,4 +1,4 @@
-import { MISSION_CONFIG } from "./mission.ts";
+import { createEnduranceConfig, ENDURANCE_MILESTONE, MISSION_CONFIG } from "./mission.ts";
 import { cloneGridState } from "./model.ts";
 import type { GridState, MissionConfig } from "./types.ts";
 
@@ -23,6 +23,7 @@ export interface WaveManagerState {
   sessionWave: EnvironmentModifier;
   surgeEvent: EnvironmentModifier | null;
   surgeTriggered: boolean;
+  surgeChecked: boolean;
   consumerLabels: readonly [string, string, string];
   effectiveConfig: MissionConfig;
   activeNotes: readonly string[];
@@ -172,6 +173,57 @@ export const SURGE_POOL: readonly EnvironmentModifier[] = [
   },
 ];
 
+const RECOVERY_WAVE: EnvironmentModifier = {
+  id: "clear-weather",
+  tag: "ОКНО ВОССТАНОВЛЕНИЯ",
+  title: "Короткое прояснение",
+  description: "Погода позволяет пополнить резервы, запустить цех и заняться ремонтом.",
+  zoneId: "solar",
+};
+
+const DRY_WAVE: EnvironmentModifier = {
+  ...INITIAL_WAVES[1]!,
+  id: "low-water-intake",
+  title: "Обмеление водозабора",
+  description: "Расход воды вырос на 0,35, приоритет насоса повышен до 7.",
+  waterDemandDelta: 0.35,
+};
+
+function seededIndex(seed: number, shiftIndex: number, count: number): number {
+  let value = seed ^ Math.imul(shiftIndex + 1, 0x9e3779b9);
+  value = Math.imul(value ^ (value >>> 16), 0x45d9f3b);
+  value = Math.imul(value ^ (value >>> 16), 0x45d9f3b);
+  return ((value ^ (value >>> 16)) >>> 0) % count;
+}
+
+function getEnduranceWave(seed: number, shiftIndex: number): EnvironmentModifier {
+  const opening = [
+    RECOVERY_WAVE, INITIAL_WAVES[0]!,
+    INITIAL_WAVES[2]!, INITIAL_WAVES[3]!, SHIFT2_CRISIS_WAVES[2]!, SHIFT2_CRISIS_WAVES[0]!,
+    DRY_WAVE, DRY_WAVE, SHIFT2_CRISIS_WAVES[1]!, DRY_WAVE,
+  ];
+  if (shiftIndex < ENDURANCE_MILESTONE) return opening[shiftIndex]!;
+  const pools = [
+    [RECOVERY_WAVE],
+    [INITIAL_WAVES[2]!, SHIFT2_CRISIS_WAVES[0]!, SHIFT2_CRISIS_WAVES[2]!],
+    [DRY_WAVE, SHIFT2_CRISIS_WAVES[1]!],
+    [INITIAL_WAVES[3]!, DRY_WAVE, SHIFT2_CRISIS_WAVES[0]!],
+  ];
+  const pool = pools[(shiftIndex - ENDURANCE_MILESTONE) % pools.length]!;
+  return pool[seededIndex(seed, shiftIndex, pool.length)]!;
+}
+
+export function isSurgeScheduled(config: MissionConfig): boolean {
+  if (!config.endurance) return true;
+  const { shiftIndex } = config.endurance;
+  return shiftIndex >= 3 && shiftIndex % 2 === 1;
+}
+
+export function getEnduranceShiftConfig(seed: number, shiftIndex: number): MissionConfig {
+  const base = createEnduranceConfig(seed, shiftIndex);
+  return applyModifiersToConfig(base, [getEnduranceWave(seed, shiftIndex)]).config;
+}
+
 export function pickInitialWave(excludeWaveId?: string): EnvironmentModifier {
   const pool = excludeWaveId
     ? INITIAL_WAVES.filter((w) => w.id !== excludeWaveId)
@@ -223,7 +275,7 @@ export function applyModifiersToConfig(
     activeNotes.push(`${mod.title}: ${mod.description}`);
   }
 
-  const events = baseConfig.events.map((ev) => ({
+  const events = baseConfig.events.map((ev) => baseConfig.endurance && ev.shiftNumber !== baseConfig.endurance.shiftIndex + 1 ? ev : ({
     ...ev,
     solarBase: Math.max(0.25, Math.round((ev.solarBase + solarSumDelta) * 100) / 100),
     waterDemand: Math.max(0.8, Math.round((ev.waterDemand + waterSumDelta) * 100) / 100),
@@ -255,8 +307,9 @@ export function createWaveManagerState(
   previousWaveId?: string,
   baseConfig: MissionConfig = MISSION_CONFIG,
 ): WaveManagerState {
-  const sessionWave =
-    shiftIndex === 0
+  const sessionWave = baseConfig.endurance
+    ? getEnduranceWave(baseConfig.endurance.seed, shiftIndex)
+    : shiftIndex === 0
       ? pickInitialWave(previousWaveId)
       : pickShiftWave(shiftIndex, previousWaveId ? [previousWaveId] : []);
   const applied = applyModifiersToConfig(baseConfig, [sessionWave]);
@@ -264,6 +317,7 @@ export function createWaveManagerState(
     sessionWave,
     surgeEvent: null,
     surgeTriggered: false,
+    surgeChecked: false,
     consumerLabels: applied.consumerLabels,
     effectiveConfig: applied.config,
     activeNotes: applied.activeNotes,
@@ -276,16 +330,19 @@ export function tryPickSolvableSurge(
   isFeasible: (candidateState: GridState, candidateConfig: MissionConfig) => boolean,
   baseConfig: MissionConfig = MISSION_CONFIG,
 ): { nextState: GridState; nextWaveState: WaveManagerState } | null {
-  if (waveState.surgeTriggered) return null;
+  if (waveState.surgeChecked || !isSurgeScheduled(baseConfig)) return null;
 
-  const shuffled = [...SURGE_POOL].sort(() => Math.random() - 0.5);
+  const first = baseConfig.endurance
+    ? seededIndex(baseConfig.endurance.seed ^ 0x51ed270b, baseConfig.endurance.shiftIndex, SURGE_POOL.length)
+    : Math.floor(Math.random() * SURGE_POOL.length);
+  const shuffled = [...SURGE_POOL.slice(first), ...SURGE_POOL.slice(0, first)];
   for (const surge of shuffled) {
     const candidateState = cloneGridState(state);
     if (surge.fuelShockDelta) {
-      candidateState.fuel = Math.max(0.35, candidateState.fuel + surge.fuelShockDelta);
+      candidateState.fuel = Math.max(0, candidateState.fuel + surge.fuelShockDelta);
     }
     if (surge.waterShockDelta) {
-      candidateState.water = Math.max(0.8, candidateState.water + surge.waterShockDelta);
+      candidateState.water = Math.max(0, candidateState.water + surge.waterShockDelta);
     }
     const applied = applyModifiersToConfig(baseConfig, [waveState.sessionWave, surge]);
     if (isFeasible(candidateState, applied.config)) {
@@ -295,6 +352,7 @@ export function tryPickSolvableSurge(
           ...waveState,
           surgeEvent: surge,
           surgeTriggered: true,
+          surgeChecked: true,
           consumerLabels: applied.consumerLabels,
           effectiveConfig: applied.config,
           activeNotes: applied.activeNotes,
