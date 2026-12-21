@@ -1,0 +1,23 @@
+stateDiagram-v2
+    [*] --> start
+    start --> tutorial : 'Обучение'
+    tutorial --> start : Закрыть
+    start --> presentation : 'Презентация'
+    presentation --> start : Esc / Закрыть
+    start --> playing : Старт / Продолжить со смены N
+    playing --> start : 'В меню'
+
+    state playing {
+      [*] --> mapView
+      mapView --> stationModal : Клик 01-04 / здание
+      stationModal --> mapView : Esc / Закрыть
+      stationModal --> surgeRecalc : Сбой среды (↻)
+      surgeRecalc --> mapView : Пересчёт завершён
+    }
+
+    playing --> simulating : 'Запустить смену' [нет необработанного сбоя]
+    simulating --> result : Завершение анимации + saveCheckpoint
+    result --> playing : 'Следующая смена' [status == ongoing]
+    result --> sessionEnded : [status == lost]
+    sessionEnded --> start : 'Начать заново'
+    sessionEnded --> [*]

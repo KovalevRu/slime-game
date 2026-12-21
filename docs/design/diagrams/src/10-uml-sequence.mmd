@@ -1,0 +1,33 @@
+sequenceDiagram
+    actor Student as Студент (игрок)
+    participant UI as UILayer & MainApp
+    participant SM as SessionManager
+    participant EV as DomainAndEvents
+    participant SOL as OptimizationSolvers (01-04)
+    participant SIM as ShiftSimulator & CheckpointStorage
+
+    Student->>UI: 1. Открытие игры / 'Продолжить'
+    UI->>SIM: 2. loadEnduranceCheckpoint(localStorage)
+    SIM-->>UI: GameSession (seed, state, reportTotals) | null
+    loop Станции 01 -> 02 -> 03 -> 04
+      Student->>UI: 3. Ручной ввод параметров (x, ΔB, рубильники, e, c, p, a_t)
+      UI->>SM: 4. submit* () + запись в auditTrail (без UI-блокировок)
+      SM-->>UI: Обновлённая GameSession
+    end
+    Student->>UI: 5. Нажатие 'Запустить смену'
+    UI->>SM: 6. triggerDynamicSurge(session)
+    opt Нечётная смена >= 4 и сбой не проверялся
+      SM->>EV: 7. tryPickSolvableSurge(S, waveState, isFeasible)
+      EV->>SOL: 8. solveGridDpToEnd(S', cfg')
+      EV-->>SM: Сбой + пометка станций ↻ (возврат на пересчёт)
+    end
+    UI->>SM: 9. prepareShiftSimulation(session)
+    SM->>SOL: 10. Фоновый расчёт эталонов 01-04
+    SOL-->>SM: ReferenceShiftOptima
+    SM->>SIM: 11. simulateShiftExecution(state, decisions, cfg, ref)
+    SIM-->>SM: ShiftResult (accidents, timeline, η vs 78%, nextState)
+    SM-->>UI: PreparedShiftSimulation
+    UI-->>Student: 12. Живая анимация смены на Canvas 2D + SFX
+    UI->>SM: 13. commitShiftSimulation(session, prepared)
+    UI->>SIM: 14. saveEnduranceCheckpoint(nextSession, localStorage)
+    UI-->>Student: 15. Экран Post-Mortem (η, сравнение с эталоном, аудит)

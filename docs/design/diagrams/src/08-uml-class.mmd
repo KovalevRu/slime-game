@@ -1,0 +1,74 @@
+classDiagram
+    class GridState {
+      +number completedShifts
+      +number fuel
+      +number water
+      +number metal
+      +number components
+      +number cable
+      +number parts
+      +number batteryCharge
+      +number comfort
+      +AssetSet assets
+    }
+    class AssetSet {
+      +boolean branchDamaged
+      +boolean inverterUpgraded
+      +boolean batteryExpanded
+      +boolean greenhouseBuilt
+      +boolean purifierBuilt
+      +LineSwitchSet switches
+    }
+    class MissionConfig {
+      +string id
+      +number|null totalShifts
+      +ShiftEvent[] events
+      +DieselModel diesel
+      +LagrangeModel lagrange
+      +ProductionModel production
+    }
+    class BalanceConfig {
+      +number survivalOverall
+      +weights
+      +tolerances
+    }
+    class GameSession {
+      +GridState state
+      +WaveManagerState waveState
+      +AlgorithmStepAudit[] auditTrail
+      +ShiftHistoryEntry[] history
+      +prepareShiftSimulation()
+      +triggerDynamicSurge()
+    }
+    class ShiftSimulator {
+      +simulateShiftExecution(S, dec, cfg, ref) ShiftResult
+      +evaluateEfficiency(dec, ref)
+    }
+    class ShiftResult {
+      +number shiftNumber
+      +MissionStatus status
+      +string[] accidents
+      +SimulationTimelineEvent[] timeline
+      +GridState nextState
+    }
+    class CheckpointStorage {
+      +saveEnduranceCheckpoint(session, storage)
+      +loadEnduranceCheckpoint(storage)
+    }
+    class IOptimizationSolver~P, R~ {
+      <<interface>>
+      +createSession(P)
+      +solveReference(P) R
+    }
+    GridState *-- AssetSet
+    GameSession --> GridState
+    GameSession --> ShiftSimulator : invokes
+    ShiftSimulator --> MissionConfig : reads
+    ShiftSimulator --> BalanceConfig : thresholds
+    ShiftSimulator --> ShiftResult : produces
+    CheckpointStorage ..> GameSession : persists JSON
+    GameSession --> IOptimizationSolver
+    BrokenLinesSolver ..|> IOptimizationSolver
+    LagrangeKKTSolver ..|> IOptimizationSolver
+    SimplexLPSolver ..|> IOptimizationSolver
+    BellmanDPSolver ..|> IOptimizationSolver

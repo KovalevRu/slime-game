@@ -1,0 +1,25 @@
+C4Component
+    title C4 Level 3 - Диаграмма компонентов SPA-приложения
+    Container_Boundary(spa, "SPA-приложение (Vite + TypeScript)") {
+      Component(main, "Контроллер оркестрации (MainApp)", "src/main.ts", "Цикл rAF, экраны, события, автосохранение")
+      Component(ui, "Модуль интерфейса (UILayer)", "src/ui/", "Меню, HUD, пульты 01-04, обучение, презентация, Post-Mortem")
+      Component(world, "Движок 2D-визуализации (WorldRenderer)", "src/world/", "Карта 1800x1200, камера, NPC, ЛЭП, аварии, 3D-меню")
+      Component(audio, "Аудио-движок (AudioEngine)", "src/audio/sfx.ts", "Процедурный эмбиент и звуки (Web Audio API)")
+      Component(session, "Менеджер игровой сессии (SessionManager)", "src/app/session.ts", "GameSession, аудит, пересчёт ↻, ремонт, подготовка смены")
+      Component(ckpt, "Хранилище чекпоинтов (CheckpointStorage)", "src/app/checkpoint.ts", "Сериализация/валидация slime-game.endurance.v1")
+      Component(sim, "Движок физической симуляции (ShiftSimulator)", "src/transitions/shift.ts", "simulateShiftExecution, физика аварий, порог 78%")
+      Component(solvers, "Ядро солверов оптимизации (OptimizationSolvers)", "src/algorithms/", "IOptimizationSolver + 4 реализации методов")
+      Component(domain, "Доменная модель и генератор волн (DomainAndEvents)", "src/domain/", "GridState, BalanceConfig, seed-генератор, tryPickSolvableSurge")
+      Component(learn, "Модуль обучения и формул (LearningModule)", "src/learning/", "Парсер формул и прогресс обучения")
+    }
+    Rel(main, ui, "Рендерит DOM-представление")
+    Rel(main, world, "Обновляет и рисует Canvas 2D (60 FPS)")
+    Rel(main, audio, "Запускает звуковые эффекты")
+    Rel(main, session, "Передаёт команды игрока")
+    Rel(main, ckpt, "Сохраняет/загружает чекпоинт")
+    Rel(session, sim, "Запускает simulateShiftExecution()")
+    Rel(session, solvers, "Вызывает шаги и эталоны 01-04")
+    Rel(session, learn, "Парсит формульный ввод")
+    Rel(session, domain, "Применяет волны и сбои")
+    Rel(sim, domain, "Использует модель и пороги BalanceConfig")
+    Rel(solvers, domain, "Читает ограничения и параметры")

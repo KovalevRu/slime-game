@@ -1,0 +1,22 @@
+flowchart LR
+    subgraph CLIENT["<<device>> Клиентское устройство (Браузер)"]
+      SPA["<<artifact>> SPA-приложение (Vite + TypeScript · dist/assets/index.js)"]
+      API["<<browser API>> HTML5 Canvas 2D & Web Audio API"]
+      LS[("<<local storage>> localStorage: slime-game.endurance.v1")]
+      ASSETS["<<static assets>> guide.html, avatars, presentation"]
+      SPA --> API
+      SPA --> LS
+      SPA --> ASSETS
+    end
+    subgraph CDN["<<cloud>> GitHub Pages CDN"]
+      PAGES["<<artifact>> Статическая публикация dist/ (HTTPS / TLS 1.3)"]
+    end
+    subgraph CI["<<ci/cd runner>> GitHub Actions (ubuntu-latest)"]
+      PIPE["<<artifact>> deploy.yml: pnpm test -> typecheck -> build"]
+    end
+    subgraph VCS["<<vcs>> GitHub Repository (KovalevRu/slime-game)"]
+      CODE["src/, tests/, GDD.md, docs/design/"]
+    end
+    PAGES -->|"HTTPS GET (static bundle)"| SPA
+    PIPE -->|"GitHub Pages Deploy API"| PAGES
+    CODE -->|"git push main (Webhook)"| PIPE

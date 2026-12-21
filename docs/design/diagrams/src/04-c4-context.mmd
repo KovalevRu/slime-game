@@ -1,0 +1,14 @@
+C4Context
+    title C4 Level 1 - Контекстная диаграмма ИС 'Последняя линия'
+    Person(student, "Студент (игрок)", "Решает задачи 4 методов оптимизации вручную и анализирует Post-Mortem")
+    Person(teacher, "Преподаватель / Куратор", "Оценивает освоение методов по отчёту, оценке S-F и метрикам")
+    System(sys, "ИС 'Последняя линия'", "SPA-симулятор диспетчера с 4 методами оптимизации, фоновым эталоном и Endurance")
+    System_Ext(pages, "GitHub Pages CDN", "Статический хостинг SPA и guide.html")
+    System_Ext(storage, "Web Storage (localStorage)", "Локальное хранение чекпоинта slime-game.endurance.v1")
+    System_Ext(gh, "GitHub Repository & Actions", "CI/CD: test, typecheck, build, deploy")
+
+    Rel(student, sys, "Управляет сменами и вводит расчёты 01-04", "HTTPS / DOM + Canvas")
+    Rel(teacher, sys, "Проверяет итоги прохождения и презентацию", "HTTPS / Браузер")
+    Rel(sys, pages, "Загружает статический бандл и guide.html", "HTTPS / GET")
+    Rel(sys, storage, "Сохраняет и читает чекпоинт смены", "Web Storage API / JSON")
+    Rel(gh, pages, "Публикует артефакт dist/", "GitHub Actions Deploy API")

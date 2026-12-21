@@ -1,0 +1,8 @@
+erDiagram
+    ENDURANCE_CHECKPOINT ||--|| GRID_STATE : "contains state"
+    ENDURANCE_CHECKPOINT ||--|| REPORT_TOTALS : "aggregates"
+    ENDURANCE_CHECKPOINT ||--o{ SHIFT_HISTORY_ENTRY : "stores last 6"
+    GRID_STATE ||--|| ASSET_SET : "owns equipment"
+    GRID_STATE ||--o{ RESIDENT_CASUALTY : "records"
+    SHIFT_HISTORY_ENTRY ||--o{ ALGORITHM_STEP_AUDIT : "details steps"
+    ENVIRONMENT_MODIFIER }o--o{ SHIFT_HISTORY_ENTRY : "modifies shift via seed"

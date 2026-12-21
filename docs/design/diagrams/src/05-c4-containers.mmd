@@ -1,0 +1,17 @@
+C4Container
+    title C4 Level 2 - Диаграмма контейнеров ИС 'Последняя линия'
+    Person(student, "Студент (игрок)", "Работает в браузере")
+    Person(teacher, "Преподаватель / Куратор", "Проверяет результаты и презентацию")
+
+    System_Boundary(b1, "ИС 'Последняя линия'") {
+      Container(spa, "SPA-приложение", "TypeScript, Vite, HTML5 Canvas, Web Audio", "DOM UI, 2D/3D визуализация, 4 солвера оптимизации, физическая симуляция")
+      Container(cdn, "Статический хостинг", "GitHub Pages CDN", "Отдаёт index.html, JS/CSS-бандл, аватары, guide.html")
+      ContainerDb(ls, "Локальное хранилище", "Browser localStorage (JSON)", "Ключ slime-game.endurance.v1: seed, state, history, reportTotals")
+      Container(ci, "Конвейер CI/CD", "GitHub Actions, Node 22, pnpm", "pnpm test, pnpm typecheck, pnpm build -> deploy-pages")
+    }
+
+    Rel(student, spa, "Управляет станциями 01-04 и картой", "DOM Events / Canvas 60 FPS")
+    Rel(teacher, spa, "Изучает Post-Mortem и презентацию", "HTTPS / Браузер")
+    Rel(cdn, spa, "Загружает статический бандл и памятку", "HTTPS / GET")
+    Rel(spa, ls, "Читает и сохраняет чекпоинт смены", "Web Storage API / JSON")
+    Rel(ci, cdn, "Публикует артефакт dist/", "GitHub Pages Deploy API")

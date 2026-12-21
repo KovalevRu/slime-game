@@ -1,0 +1,40 @@
+classDiagram
+    class IOptimizationSolver~TProblem, TSolution~ {
+      <<interface>>
+      +StationId id
+      +string methodName
+      +createSession(problem)
+      +step(session, input)
+      +solveReference(problem) TSolution
+      +evaluateEfficiency(player, ref) number
+    }
+    class ShiftReferenceEvaluator {
+      -Map~StationId, IOptimizationSolver~ solvers
+      -BalanceConfig balance
+      +computeOptima(state, cfg) ReferenceShiftOptima
+      +scoreShift(decisions, ref) ShiftEfficiencyEvaluation
+      +registerSolver(solver) void
+    }
+    class BrokenLinesSolver {
+      +dieselCost(x)
+      +createBrokenLinesSession(a, b)
+      +solveBrokenLinesToEnd(a, b)
+    }
+    class LagrangeKKTSolver {
+      +createLagrangeSession(E, caps, w)
+      +solveLagrangeToEnd(E, w, caps)
+    }
+    class SimplexLPSolver {
+      +createProductionSimplexProblem()
+      +getNextPivot(tableau)
+      +solveProductionPlanToEnd(S, e_w)
+    }
+    class BellmanDPSolver {
+      +solveGridDpToEnd(state, cfg)
+      +optimalShiftOperations(S, cfg)
+    }
+    ShiftReferenceEvaluator --> IOptimizationSolver : uses
+    BrokenLinesSolver ..|> IOptimizationSolver
+    LagrangeKKTSolver ..|> IOptimizationSolver
+    SimplexLPSolver ..|> IOptimizationSolver
+    BellmanDPSolver ..|> IOptimizationSolver
